@@ -13,40 +13,76 @@ on:
           - next
           - beta
 
-permissions:
-  contents: write
-  id-token: write
+permissions: {}
 
 concurrency:
   group: publish-npm
   cancel-in-progress: false
 
 jobs:
-  publish:
-    environment: npm
+  validate:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
       - name: Verify default branch
-        if: github.ref_name != github.event.repository.default_branch
+        shell: bash
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          CURRENT_REF: ${{ github.ref_name }}
+          CURRENT_REF: ${{ github.ref }}
         run: |
-          echo "Publish workflow must run from default branch '$DEFAULT_BRANCH'."
-          echo "Current ref is '$CURRENT_REF'."
-          exit 1
+          if [ -z "$DEFAULT_BRANCH" ] || [ "$CURRENT_REF" != "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "Publish workflow must run from the exact default branch ref (default branch: '$DEFAULT_BRANCH')."
+            echo "Current ref is '$CURRENT_REF'."
+            exit 1
+          fi
 
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.19.0
+          cache: npm
+
+      - name: Set up pinned npm
+        run: npm install --global npm@11.18.0 --ignore-scripts
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Validate package
+        run: npm run validate
+
+  publish:
+    needs: validate
+    # Maintainer prerequisite: configure npm's selected deployment branches/tags
+    # with only the literal default branch as a Branch rule and no Tag rules.
+    environment: npm
+    permissions:
+      contents: write
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.19.0
           registry-url: "https://registry.npmjs.org"
-          cache: npm
+          package-manager-cache: false
 
       - name: Set up npm with trusted publishing support
         run: npm install --global npm@11.18.0 --ignore-scripts
@@ -99,16 +135,10 @@ jobs:
             exit 1
           fi
 
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
-
-      - name: Validate package
-        run: npm run validate
-
       - name: Publish to npm with provenance
         env:
           DIST_TAG: ${{ inputs['dist-tag'] }}
-        run: npm publish --provenance --access public --tag "$DIST_TAG"
+        run: npm publish --provenance --access public --tag "$DIST_TAG" --ignore-scripts
 
       - name: Create and push Git release tag
         env:
@@ -116,5 +146,5 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag --annotate "$RELEASE_TAG" --message "Release $RELEASE_TAG"
+          git tag --annotate "$RELEASE_TAG" --message "Release $RELEASE_TAG" "$GITHUB_SHA"
           git push origin "refs/tags/$RELEASE_TAG"
