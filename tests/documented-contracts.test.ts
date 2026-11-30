@@ -228,18 +228,21 @@ describe("documented renderer and registered tool contracts", () => {
   });
 
   it("documents actual raster, vector, page selection, padding and file destination contracts", () => {
-    const exportDoc = prose(section(reference, /^`?drawio_export`?$/));
+    const exportSection = section(reference, /^`?drawio_export`?$/);
+    const exportDoc = prose(exportSection);
     const raster = exportDoc.replace(/(\d)[,_](?=\d)/g, "$1").replace(/\b(?:six|6)[ -]million\b/gi, String(6_000_000));
     expect(raster).toMatch(new RegExp(`\\b${MAX_FINAL_RASTER_PIXELS}(?:[- ]*pixels?|\\s*px)`, "i"));
     expect(exportDoc).toMatch(/scale[^.]{0,100}(?:request|reduc|lower|cap|budget)|(?:reduc|lower|cap)[^.]{0,60}scale/i);
-    expect(exportDoc).toMatch(/(SVG[^.]{0,100}width|width[^.]{0,100}SVG)[^.]{0,120}(?:before[^.]{0,40}(?:padding|margins?)|(?:plus|adds?|excludes?)[^.]{0,40}(?:padding|margins?))/i);
+    const svgSizing = exportSection.split("\n").map(prose).find((line) => /^- SVG:/.test(line)) ?? "";
+    expect(svgSizing).toMatch(/\bwidth\b[^.]{0,80}\bbefore\s+(?:padding|margins?)\b/i);
+    expect(svgSizing).toMatch(/\bwidth\b[^.]{0,80}\bincludes\s+both\s+margins\b/i);
     expect(exportDoc).toMatch(/PDF[^.]{0,100}(?:authored|print)[^.]{0,80}page|(?:authored|print)[^.]{0,80}page[^.]{0,100}PDF/i);
     expect(exportDoc).toMatch(/height[^.]{0,80}(?:internal|not (?:part|public|exposed|available))|internal[^.]{0,60}height|(?:no|not a) public height/i);
     const types = Object.fromEntries([...exportDoc.matchAll(/\|\s*(width|pageIndex|height)\s*\|\s*([^|]+)\|/g)].map(([, key, type]) => [key, type.trim()]));
     expect(types).toEqual({ width: expect.stringMatching(/\binteger\b/i), pageIndex: expect.stringMatching(/\binteger\b/i) });
     expect(exportDoc).toMatch(/(?:one|1)[- ]based/i);
     expect(exportDoc).toMatch(/\bdirector(?:y|ies)\b/i);
-    expect(exportDoc).toMatch(/\b2000\b/);
+    expect(exportDoc).toMatch(/preview[^.]{0,100}\b2000\s*(?:px|pixels?)\b/i);
     expect(exportDoc).toMatch(/\b(?:both axes|long(?:er|est)? side|long edge|width and height)\b/i);
     expect(exportDoc).toMatch(/preview[^.]{0,160}(?:never embed|unembedded|no editable)/i);
     expect(prose(section(read("CHANGELOG.md"), /^\[?0\.1\.11\]?/))).not.toMatch(/explicit width and height requests/i);
@@ -269,9 +272,11 @@ describe("documented renderer and registered tool contracts", () => {
     expect(pi.notices.map((notice) => notice.level)).toEqual(["info", "error"]);
     storedAlternative(pi.notices[0].text);
     storedAlternative(pi.notices[1].text);
-    const guide = prose(section(reference, /^Commands$/));
-    expect(guide).toMatch(/native[^.]{0,120}stored|stored[^.]{0,120}native/i);
-    storedAlternative(guide);
+    const guide = section(reference, /^Commands$/);
+    const exportCommand = prose(guide.split("\n").find((line) => /^\| `\/drawme-export\s/.test(line)) ?? "");
+    expect(exportCommand).toMatch(/animated-svg[^.]{0,120}native[^.]{0,120}(?:flow|sequence)/i);
+    expect(exportCommand).toMatch(/stored DrawMe motion/i);
+    storedAlternative(exportCommand);
   });
 
   it("reports an input conflict when file and inline Mermaid disagree", async () => {
