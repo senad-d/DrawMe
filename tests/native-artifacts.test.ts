@@ -1,5 +1,5 @@
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -49,6 +49,15 @@ function cells(model: GraphElement) {
 function position(entry: GraphElement) {
   const box = entry.getElementsByTagName("mxGeometry")[0];
   return { x: Number(box.getAttribute("x")), y: Number(box.getAttribute("y")), w: Number(box.getAttribute("width")), h: Number(box.getAttribute("height")) };
+}
+
+function expectFittedMargins(model: GraphElement, nodeIds: (string | null | undefined)[], margin: number) {
+  expect(model.getAttribute("page")).toBe("1");
+  const shapes = nodeIds.map((id) => position(cells(model).find((entry) => entry.getAttribute("id") === id)!));
+  expect(Math.min(...shapes.map(({ x }) => x))).toBeCloseTo(margin, 1);
+  expect(Math.min(...shapes.map(({ y }) => y))).toBeCloseTo(margin, 1);
+  expect(Number(model.getAttribute("pageWidth")) - Math.max(...shapes.map(({ x, w }) => x + w))).toBeCloseTo(margin, 0);
+  expect(Number(model.getAttribute("pageHeight")) - Math.max(...shapes.map(({ y, h }) => y + h))).toBeCloseTo(margin, 0);
 }
 
 // Read bytes independently of DrawMe's PNG repair/inspection implementation. A
@@ -171,11 +180,41 @@ async function artifact(path: string) {
   return readFile(path);
 }
 
-function logoReferences(svg: string) {
-  const doc = parse(svg);
-  return [...elements(doc, "image"), ...elements(doc, "img")].flatMap((element) =>
-    ["href", "xlink:href", "src"].map((name) => element.getAttribute(name)).filter((value): value is string => !!value));
+function responsiveUrls(srcset: string): string[] {
+  // The URL is the first non-space token, so the comma in a data URI isn't a separator.
+  const urls: string[] = [];
+  let rest = srcset.replace(/^[\s,]+/, "");
+  while (rest) {
+    const [url] = rest.split(/\s/, 1);
+    urls.push(url.replace(/,+$/, ""));
+    const descriptors = rest.slice(url.length);
+    const separator = descriptors.indexOf(",");
+    rest = (url.endsWith(",") ? descriptors : separator < 0 ? "" : descriptors.slice(separator + 1)).replace(/^[\s,]+/, "");
+  }
+  return urls;
 }
+
+function assertStandaloneLogo(svg: string) {
+  const imageTags = ["image", "img", "source"];
+  const refs = elements(parse(svg), "*").filter(({ localName }) => imageTags.includes(localName ?? "")).flatMap((element) => [
+    element.getAttribute("href")?.trim(),
+    element.getAttributeNS("http://www.w3.org/1999/xlink", "href")?.trim(),
+    element.getAttribute("src")?.trim(),
+    ...responsiveUrls(element.getAttribute("srcset") ?? ""),
+  ].filter((value): value is string => !!value));
+  const external = refs.filter((ref) => !/^(data:|#)/i.test(ref));
+  expect(external, "standalone SVG retains an external image reference").toEqual([]);
+  expect(refs.some((ref) => /^data:image\/png[;,]/i.test(ref)), "no embedded PNG logo in the copied SVG").toBe(true);
+}
+
+it.each(["img", "source"])("isolated logo check rejects a local responsive candidate on <%s>", (tag) => {
+  const data = `data:image/png;base64,${TINY_PNG}`;
+  const svg = (candidate: string) => `<svg xmlns="http://www.w3.org/2000/svg"><foreignObject>
+    <picture xmlns="http://www.w3.org/1999/xhtml"><img src="${data}"/><${tag} srcset="${data} 1x, ${candidate} 2x"/></picture>
+  </foreignObject></svg>`;
+  expect(() => assertStandaloneLogo(svg(data))).not.toThrow();
+  expect(() => assertStandaloneLogo(svg("missing-logo.png"))).toThrow(/retains an external image reference/);
+});
 
 // Skip only for unavailable native capability (normal on CI). With the audited
 // stock CLI the merged verification must execute, not skip, all of these cases.
@@ -342,21 +381,17 @@ describe("stock draw.io artifact contracts", () => {
     const margin = 31;
     receipt(await execute("drawio_fit_canvas", { input: output, margin }), { output, pages: [{ status: "fitted" }] });
     const model = await readModel();
-    expect(model.getAttribute("page")).toBe("1");
     expect(connection(model)).toEqual(nodeIds);
-    const shapes = nodeIds.map((id) => position(cells(model).find((entry) => entry.getAttribute("id") === id)!));
-    expect(Math.min(...shapes.map(({ x }) => x))).toBeCloseTo(margin, 1);
-    expect(Math.min(...shapes.map(({ y }) => y))).toBeCloseTo(margin, 1);
-    expect(Number(model.getAttribute("pageWidth")) - Math.max(...shapes.map(({ x, w }) => x + w))).toBeCloseTo(margin, 0);
-    expect(Number(model.getAttribute("pageHeight")) - Math.max(...shapes.map(({ y, h }) => y + h))).toBeCloseTo(margin, 0);
+    expectFittedMargins(model, nodeIds, margin);
   }, featureVersion && !!cli.supportsMermaid, available ? "Mermaid needs a capable draw.io 30.2.4+" : nativeReason);
 
-  native("native layout separates overlapping nodes and retains settings, wrapper IDs, edges and sibling page", async (dir) => {
+  native("native layout preserves the authored graph and sibling page, then the delivered layout can be fitted", async (dir) => {
     const input = join(dir, "overlap.drawio");
     const output = join(dir, "laid-out.drawio");
     const original = graph(page("authored", pair("Overlap", { x: 60, wrapped: true })), page("untouched", pair("SiblingSentinel")));
     await writeFile(input, original);
-    receipt(await registerTools(dir)("drawio_layout", { input, output, preset: "horizontalFlow" }), { output, preset: "horizontalFlow" });
+    const execute = registerTools(dir);
+    receipt(await execute("drawio_layout", { input, output, preset: "horizontalFlow" }), { output, preset: "horizontalFlow" });
     expect(await readFile(input, "utf8")).toBe(original);
     const parsed = parse((await artifact(output)).toString("utf8"));
     const model = pageModel(parsed);
@@ -371,6 +406,14 @@ describe("stock draw.io artifact contracts", () => {
     expect.soft([first?.getAttribute("id"), first?.getAttribute("name")]).toEqual(["authored", "authored sheet"]);
     expect.soft(Object.fromEntries(Object.keys(DISPLAY_ATTRS).map((key) => [key, model.getAttribute(key)]))).toEqual(DISPLAY_ATTRS);
     expect(second && compact(second)).toBe(compact(elements(parse(original), "diagram")[1]));
+
+    const margin = 31;
+    receipt(await execute("drawio_fit_canvas", { input: output, margin }), {
+      output, pages: [{ page: "authored sheet", status: "fitted" }, expect.anything()],
+    });
+    const fitted = pageModel(parse((await artifact(output)).toString("utf8")));
+    expect(fitted.getAttribute("background")).toBe(DISPLAY_ATTRS.background);
+    expectFittedMargins(fitted, ["a", "b"], margin);
   }, featureVersion && !!cli.supportsLayout, available ? "layout needs a capable draw.io 30.2.4+" : nativeReason);
 
   native("storyboard omits hidden draft pixels, renders the visible control, and retains both boards", async (dir) => {
@@ -401,14 +444,23 @@ describe("stock draw.io artifact contracts", () => {
     for (const board of [hidden, visible]) expect((await artifact(board.storyboard)).equals(board.bytes)).toBe(true);
   }, indexed, indexReason);
 
-  for (const local of [false, true]) {
-    native(local ? "standalone animation resolves a local logo or explicitly refuses publication" : "standalone animation retains a pre-embedded logo", async (dir) => {
+  for (const [kind, name] of [
+    ["embedded", "standalone animation retains a pre-embedded logo"],
+    ["direct", "standalone animation resolves a local logo or explicitly refuses publication"],
+    ["responsive", "standalone animation resolves a local responsive logo or explicitly refuses publication"],
+  ] as const) {
+    native(name, async (dir) => {
       const input = join(dir, "logo.drawio");
       const output = join(dir, "logo.svg");
       const logo = join(dir, "local-logo.png");
+      const local = kind !== "embedded";
       if (local) await writeFile(logo, Buffer.from(TINY_PNG, "base64"));
-      const image = local ? pathToFileURL(logo).href : `data:image/png,${TINY_PNG}`;
-      await writeFile(input, graph(page("logo", pair("AnimatedLogo", { flow: true }) + vertex("logo", "", 60, 140, 50, 50, `shape=image;image=${image};`))));
+      const url = pathToFileURL(logo).href;
+      const data = `data:image/png;base64,${TINY_PNG}`;
+      const logoCell = kind === "responsive"
+        ? vertex("logo", escapeAttr(`<img src="${data}" srcset="${data} 1x, ${url} 2x"/>`), 60, 140, 150, 100, "html=1;")
+        : vertex("logo", "", 60, 140, 50, 50, `shape=image;image=${kind === "direct" ? url : `data:image/png,${TINY_PNG}`};`);
+      await writeFile(input, graph(page("logo", pair("AnimatedLogo", { flow: true }) + logoCell)));
       const result = await registerTools(dir)("drawio_export", { input, output, animated: true, embed: false });
       if (local && result.content[0]?.type === "text" && result.content[0].text.startsWith("Export failed:")) {
         expect(result.content[0].text).toMatch(/(?:embed|replace).*image|image.*(?:embed|replace)/i);
@@ -416,10 +468,13 @@ describe("stock draw.io artifact contracts", () => {
         return;
       }
       receipt(result, { output, format: "svg", animation: { verified: true, connectorFlows: 1 } });
-      const svg = (await artifact(output)).toString("utf8");
-      const refs = logoReferences(svg);
-      expect(refs.some((ref) => /^data:image\/png[;,]/i.test(ref)), `no embedded PNG logo in the rendered SVG: ${refs.map((ref) => ref.slice(0, 100))}`).toBe(true);
-      expect(refs.every((ref) => /^data:|^#/i.test(ref)), "standalone SVG retains an external image reference").toBe(true);
+      const isolated = join(dir, "isolated");
+      await mkdir(isolated);
+      const copy = join(isolated, "logo.svg");
+      await copyFile(output, copy);
+      if (local) await rm(logo);
+      await expect(lstat(logo)).rejects.toMatchObject({ code: "ENOENT" });
+      assertStandaloneLogo((await artifact(copy)).toString("utf8"));
     });
   }
 });
