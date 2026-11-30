@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { link, mkdtemp, open, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { renameSync } from "node:fs";
+import { link, mkdtemp, open, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
@@ -16,11 +17,16 @@ import { TINY_PNG } from "./fixtures";
 vi.mock("../src/renderer", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/renderer")>(), invokeRenderer: vi.fn(), resolveBinary: vi.fn(),
 }));
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, renameSync: vi.fn(fs.renameSync) };
+});
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return { ...fs, open: vi.fn(fs.open) };
 });
 
+const actualRename = (await vi.importActual<typeof import("node:fs")>("node:fs")).renameSync;
 const actualOpen = (await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises")).open;
 const PNG = Buffer.from(TINY_PNG, "base64");
 const binary = "transaction-fixture";
@@ -104,6 +110,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.mocked(renameSync).mockReset().mockImplementation(actualRename);
   vi.mocked(open).mockReset().mockImplementation(actualOpen);
   await rm(dir, { recursive: true, force: true });
 });
@@ -272,6 +279,25 @@ it.skipIf(process.platform === "win32")("refuses storyboard and SVG paths that r
   await expect(animateDiagram({ input, output, steps: stepsFor("a"), binary })).rejects.toThrow(/same output file/);
   expect(await readFile(input, "utf8")).toBe(original);
   await expect(stat(target)).rejects.toMatchObject({ code: "ENOENT" });
+  await expectNoStages();
+});
+
+it.skipIf(process.platform === "win32")("refuses case-variant links to one initially absent publication entry", async () => {
+  const output = join(dir, "alias.svg");
+  const board = `${output}.page-1.frames.png`;
+  const parent = await realpath(dir);
+  const svgTarget = join(parent, "Result");
+  const boardTarget = join(parent, "result");
+  await symlink("Result", output);
+  await symlink("result", board);
+  // Model case-insensitive replacement on Linux too: both renames target one entry,
+  // even though they start out as dangling links with distinct target spellings.
+  vi.mocked(renameSync).mockImplementation((from, to) => actualRename(from, to === svgTarget ? boardTarget : to));
+
+  await expect(animateDiagram({ input, output, steps: stepsFor("a"), binary })).rejects.toThrow(/same output file/);
+  expect(await readFile(input, "utf8")).toBe(original);
+  await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(board)).rejects.toMatchObject({ code: "ENOENT" });
   await expectNoStages();
 });
 
