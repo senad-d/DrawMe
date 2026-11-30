@@ -4,11 +4,13 @@
 
 DrawMe turns diagram requirements into editable `.drawio` sources and local PNG, SVG, PDF, or JPG exports, including verified standalone animated SVG. The extension provides commands that start guided workflows and tools for CLI detection, Mermaid conversion, XML layout, structural and animation validation, shape lookup, export, explanation, and file opening.
 
-This document lists the extension's public surface: commands, tools, options, defaults, output behavior, and limitations. It is not a workflow guide — the `/drawme` command injects the full authoring workflow itself, and the registered tool descriptions carry the operational rules. Two conventions apply everywhere: the `.drawio` file is the source of truth (exports are derived artifacts), and several tools report failures as a text result (`Export failed`, `Layout failed`, `Mermaid conversion failed`, `Fit canvas failed`, `Explain failed`, `Open failed`) rather than a tool-call error, so results must always be read.
+This document lists the extension's public surface: commands, tools, options, defaults, output behavior, and limitations. It is not a workflow guide — the `/drawme` command injects the full authoring workflow itself, and the registered tool descriptions carry the operational rules. The `.drawio` file is the source of truth; exports are derived artifacts. Relative tool and command paths resolve against the calling Pi session's working directory; absolute paths are used as supplied.
+
+Always read the result text. These prefixes indicate failure even if the tool call returns normally: `Export failed:`, `Animate failed:`, `Fit canvas failed:`, `Mermaid conversion failed:`, `Layout failed:`, `Explain failed:`, and `Open failed:`. Validation returns diagnostics and flags incomplete reports separately.
 
 ## Functional availability
 
-| Functionality | draw.io CLI required | draw.io 30+ required |
+| Functionality | draw.io CLI required | draw.io 30.2.4 or newer required |
 | --- | --- | --- |
 | Write or edit uncompressed `.drawio` XML with normal file tools | No | No |
 | `drawio_validate` | No | No |
@@ -23,7 +25,9 @@ This document lists the extension's public surface: commands, tools, options, de
 
 When the CLI is unavailable, you can still author, edit, validate, explain, and search for shapes. Skip conversion, layout, preview, and final export.
 
-When the CLI is older than version 30, export remains available. Mermaid conversion and ELK layout do not.
+Mermaid conversion and ELK layout require draw.io **30.2.4 or newer**. Explicit `pageIndex` on export or animation requires **32.4.1 or newer**; omitting it leaves page selection to the renderer rather than sending an index. Ordinary exports without an explicit index do not require these feature versions.
+
+On WSL, install a native Linux draw.io renderer inside WSL; using the Windows executable from WSL is not supported. On Linux, run Pi as an unprivileged user: DrawMe refuses to run draw.io as root rather than disabling the renderer sandbox. For headless Linux, install `xvfb-run` so discovery and rendering can run without a display.
 
 ## Commands
 
@@ -31,9 +35,11 @@ Commands are user-facing shortcuts. Use the model-callable tools when you need e
 
 | Command | Functionality |
 | --- | --- |
-| `/drawme <description>` | Starts the full autonomous workflow: check, plan, author, validate, gated multi-pass visual review (fit/sizing → element placement → connections → holistic confirmation), and final export — no human intervention once started. The command pre-resolves the draw.io CLI and embeds the diagram-types, XML-authoring, style-presets, and (on v30+) Mermaid references into the injected message, so the run starts without tool calls or file reads; only the troubleshooting reference is read on demand. |
-| `/drawme-check` | Displays the detected draw.io path and version, or reports that the CLI is unavailable. |
-| `/drawme-export <file> [png\|svg\|animated-svg\|pdf\|jpg]` | Performs a final export of an existing `.drawio`; format defaults to PNG. `animated-svg` requires motion and verifies the result. |
+| `/drawme <description>` | Starts the full autonomous workflow: check, plan, author, validate, gated multi-pass visual review (fit/sizing → element placement → connections → holistic confirmation), and final export — no human intervention once started. The command pre-resolves the draw.io CLI and embeds the diagram-types, XML-authoring, style-presets, and (when conversion is supported) Mermaid references into the injected message, so the run starts without tool calls or file reads; only the troubleshooting reference is read on demand. |
+| `/drawme-check` | Displays the detected draw.io path, version, and whether Mermaid import and `--layout` are supported, or explains why the CLI is unavailable. |
+| `/drawme-export <file> [png\|svg\|animated-svg\|pdf\|jpg]` | Performs a final export of an existing `.drawio`; format defaults to PNG. `animated-svg` verifies native connector flow or a portable native page sequence. For stored DrawMe motion, call `drawio_animate` with `input` and omit `steps`. |
+
+If Pi is already responding, `/drawme` queues the workflow as a follow-up.
 
 `/drawme-export` intentionally exposes only the source path and format. Use `drawio_export` for output naming, dimensions, border, transparency, embedding, page selection, or animation mode. The command uses whitespace-separated arguments and is unsuitable for paths containing spaces.
 
@@ -54,9 +60,9 @@ A successful result includes:
 - `available: true`;
 - resolved `binary` path or command;
 - `version` and numeric `major` version;
-- `supportsMermaid` and `supportsLayout` flags.
+- `supportsMermaid` and `supportsLayout` flags (both require 30.2.4 or newer).
 
-An unavailable result includes `available: false` and guidance that XML authoring can continue without export.
+An unavailable result includes `available: false` and recovery guidance, rather than claiming feature support. XML authoring can continue without the renderer.
 
 #### Use
 
@@ -79,12 +85,12 @@ Exports an existing `.drawio` through the local draw.io desktop CLI.
 | `input` | string | Yes | — | Existing `.drawio` source path. |
 | `format` | `png` \| `svg` \| `pdf` \| `jpg` | No | `png` | Output format. |
 | `mode` | `preview` \| `final` | No | `final` | Selects inspection or deliverable defaults. |
-| `output` | string | No | Derived beside input | Explicit output path. |
-| `scale` | number | No | `2` | Scale for final PNG/JPG when `width` is absent. |
-| `width` | number | No | Preview: `2000` | Target width in pixels. Overrides `scale`. |
+| `output` | string | No | Derived beside input | Destination file, not a directory. A filename suffix, if supplied, must match the format (case-insensitive; `.jpeg` is accepted for JPG). |
+| `scale` | number | No | `2` | Requested scale for final PNG/JPG when `width` is absent; DrawMe may lower it to meet the pixel budget. |
+| `width` | positive integer | No | See below | Requested width in pixels. Overrides raster scale; SVG padding is added afterward. PDF uses the authored page size. There is no public `height` option. |
 | `transparent` | boolean | No | `false` | Enables transparency for PNG only. |
-| `border` | number | No | `40` | Outer margin around the content in diagram units (so 80px in a scale-2 PNG). draw.io crops exports to the content, so this is the image's only margin; the default matches `drawio_fit_canvas`. Use `0` for no border. |
-| `pageIndex` | number | No | draw.io default | Positive, 1-based page number for multi-page files. |
+| `border` | number | No | `40` | Outer margin; see format-specific sizing below. Use `0` for no added border. |
+| `pageIndex` | positive integer | No | draw.io default | One-based page number. Must identify an existing page; explicit selection requires draw.io 32.4.1 or newer. |
 | `embed` | boolean | No | Mode/format dependent | Controls embedding of editable diagram XML. |
 | `animated` | boolean | No | `false` | Requires and verifies standalone animation. Valid only for final SVG; when format is omitted, animated mode defaults it to SVG. |
 
@@ -92,31 +98,33 @@ Exports an existing `.drawio` through the local draw.io desktop CLI.
 
 For an input named `name.drawio`:
 
-| Export | Default output | Raster sizing | Embedded XML |
+| Export | Default output | Default sizing | Default embedded XML |
 | --- | --- | --- | --- |
-| Preview PNG | `name.preview.png` | Width 2000 | No |
-| Final PNG | `name.drawio.png` | Scale 2 | Yes |
-| Final SVG | `name.svg` | Vector | Yes |
-| Verified animated SVG (`animated:true`) | `name.svg` | Vector | Yes |
-| Final PDF | `name.pdf` | Vector | Yes |
-| Final JPG | `name.jpg` | Scale 2 | No |
+| Preview PNG | `name.preview.png` | At most 2000px on either axis | No |
+| Final PNG | `name.drawio.png` | Scale 2, subject to budget | Yes |
+| Final SVG | `name.svg` | Vector, with added margin | Yes |
+| Verified animated SVG (`animated:true`) | `name.svg` | Vector, with added margin | Yes |
+| Final PDF | `name.pdf` | Authored print page | Yes |
+| Final JPG | `name.jpg` | Scale 2, subject to budget | No |
 
 Additional behavior:
 
 - Other preview formats use the same `.preview` suffix before the format extension. If the default preview path is already in use by a file the current preview does not own, choose an explicit `output`. An explicit `output` replaces the derived name, but it must not refer to the editable input, even through a link. DrawMe publishes new bytes only after rendering and verification succeed; a failed export leaves the existing destination intact.
 - `animated:true` is valid only with `mode:"final"` and SVG. It rejects a static result instead of silently returning an ordinary SVG. Persistent `flowAnimation=1` connector motion is verified after draw.io renders it. Portable page-root visibility/opacity/fade/wait sequences are compiled into CSS inside the SVG and include a `prefers-reduced-motion` fallback that stops motion and reveals sequenced cells.
 - Standalone page sequences support `opacity`, `show`, `hide`, `toggle`, `fadeIn`, `fadeOut`, `fadeTo`, `wait`, explicit cell/wildcard/exclusion selectors, loop control, and `immediate:true` parallel batches. Viewer-dependent wipe/pop, highlight, dynamic-flow, style, navigation, tag/layer, and link actions are rejected in animated SVG mode.
-- The outer margin is even on all sides. draw.io applies its border unevenly for scaled rasters and for SVG, so a final PNG/JPG is sized with `--width` from the page's content width (keeping the requested scale) and an SVG is exported borderless and padded by DrawMe.
-- Every SVG (static or animated) is pinned to its authored colors: draw.io's `light-dark()` adaptive colors are resolved to the authored value and the color scheme is fixed to `light`, so the SVG looks the same as the PNG/PDF in every viewer, including dark-mode ones.
-- An explicit `width` replaces raster scaling.
-- `scale` is ignored in preview mode and for vector formats.
-- `transparent` has no effect outside PNG.
-- Preview mode never embeds editable XML, even if `embed: true` is supplied. When the current model can view images, a successful PNG preview tool result contains its normal text/metadata block followed by an `image/png` base64 image block; otherwise the image is omitted. The result text always states which case applies, and the output path in the text stays usable either way. A first preview asks for a critique against the current review pass's checklist; a preview that replaces an earlier one instead asks for a before/after comparison with a fixed / not fixed / regressed verdict per addressed finding.
-- Final exports stay text-only; final PNG, SVG, and PDF default to embedded/editable output.
-- JPG cannot carry editable XML; never set `embed: true` for JPG.
-- Embedded PNG exports are checked for draw.io's known truncated IEND chunk and repaired automatically when necessary.
-- After a successful replacement preview or final export, DrawMe cleans up older previews for the same source, including explicit preview paths, only if the file still belongs to that preview. A file that has since been edited or replaced is left in place. If an explicit preview path is a symlink, DrawMe updates the target but does not remove the link or its target during cleanup. Cleanup failures are returned as warnings without invalidating the new export.
-- Headless Linux handling is automatic, including `xvfb-run`, GPU disabling, and the root sandbox flag.
+- **PNG/JPG:** The 6,000,000-pixel (6 megapixel) area budget includes the border. DrawMe may lower the requested scale or constrain explicit sizes while preserving aspect ratio, or refuse a result that cannot fit. An explicit raster `width` includes the border; without it, scaling applies to both the content and its margin in final exports. Raster previews ignore scale and fit within 2000px on **both** axes, including the border.
+- **SVG:** The renderer sizes the borderless content first. The requested `width` is before padding; DrawMe then adds the margin on each side. The final width includes both margins and may reflect renderer rounding. SVGs keep their authored colors in dark-mode viewers.
+- **PDF:** Exports use the authored print-page bounds, not a tight content crop. `width` and `scale` do not resize the print page.
+- `transparent` has no effect outside PNG. Preview mode never embeds editable XML, even with `embed: true`. JPG cannot carry editable XML; a JPG request with `embed: true` fails.
+- Final exports are text-only; final PNG, SVG, and PDF default to embedded/editable output. Only an otherwise valid PNG is eligible for repair of a missing or truncated IEND tail.
+
+#### Preview attachments and cleanup
+
+A PNG preview attaches an `image/png` block only when the published file is readable, matches the verified export, is unembedded and within the review limit, and the active model explicitly supports images. Text-only and unknown models get no image. A failed read or verification returns `Export failed:` as text, not an attachment claim. Read the result before attempting visual review; `details.imageAttached` says whether an image block is present.
+
+Compare before and after only when the result reports a comparable prior attachment of the same source and page still in the model's context. A replaced file or a message in the transcript does not prove that the older image is available to the model. Without a comparable attachment, critique the fresh image against the written findings.
+
+A successful preview or final export can retire older previews tracked for the same source, including previews of other pages and explicit preview paths. Tracking is process-local: DrawMe does not reconstruct it after restart. Cleanup leaves edited or replaced files and symlink destinations alone, and reports cleanup failures as warnings without invalidating the new export. Removal of a file does not erase its earlier image attachment from the transcript.
 
 #### Use
 
@@ -148,7 +156,7 @@ drawio_export({
 })
 ```
 
-Use a distinct `output` for each format or page. Never present a preview artifact as the final deliverable when a final export was requested. Do not manually delete superseded or final-review previews; the tool replaces and cleans them automatically.
+Use a distinct `output` for each format or page. Never present a preview artifact as the final deliverable when a final export was requested. During review, let the tool manage eligible tracked previews; do not promise that their paths will remain on disk.
 
 ---
 
@@ -164,15 +172,15 @@ Adds motion to an existing `.drawio` page and exports a verified standalone anim
 | `steps` | array | No | Stored motion | Ordered motion steps (below). Omit to re-export the motion already stored on the page. |
 | `loop` | boolean | No | `true` | Repeat the sequence. |
 | `hold` | number | No | `1600` | Pause in ms on the final state before a loop restarts. |
-| `pageIndex` | number | No | `1` | Positive, 1-based page to animate. |
-| `output` | string | No | `name.animated.svg` | Animated SVG path. |
-| `storyboard` | boolean | No | `true` | Render `name.storyboard.png`. |
+| `pageIndex` | positive integer | No | `1` | One-based page to animate. Passing it explicitly requires draw.io 32.4.1 or newer. |
+| `output` | string | No | `name.animated.svg` | Animated SVG file. Use distinct outputs to retain the SVGs for multiple pages. |
+| `storyboard` | boolean | No | `true` | Render a persistent storyboard PNG; see naming below. |
 
 Each step has an `effect` and, except for `wait`, a `cells` array of vertex or edge ids. Optional fields: `duration` (ms; required for `wait`), `stagger` (ms between consecutive cells), `parallel` (start with the previous step), `direction` (`slideIn`: `up`, `down`, `left`, `right`), `color` (hex, for `highlight` and `travel`), and `value` (`dim` opacity, default 0.25).
 
 | Effect | Targets | Default duration | Result |
 | --- | --- | --- | --- |
-| `fadeIn` / `fadeOut` | any cell | 600 / 500 ms | Fade to visible / hidden |
+| `fadeIn` / `fadeOut` | any cell | 600 / 500 ms | Fade to fully visible / hidden; `fadeIn` also works on a dimmed visible cell |
 | `dim` | any cell | 500 ms | Fade to `value` |
 | `popIn` | hidden cell | 550 ms | Scale up from 60% with overshoot while fading in |
 | `slideIn` | hidden cell | 650 ms | Move 32px in `direction` while fading in |
@@ -183,11 +191,14 @@ Each step has an `effect` and, except for `wait`, a `cells` array of vertex or e
 
 #### Behavior
 
-- A cell whose first effect is an entrance (`fadeIn`, `popIn`, `slideIn`, `drawIn`) starts hidden; all other cells start visible. Entrances on visible cells, emphasis on hidden cells, a cell targeted twice in one parallel group, `drawIn` on dashed or `flowAnimation=1` connectors, and missing or wrong-kind ids are rejected before anything is written.
+- Use at most 200 steps. `hold`, `stagger`, and wait duration accept 0–60,000 ms inclusive. Visual effect duration must be greater than 0 and at most 60,000 ms (0.5 ms is valid; 0 ms is not). The timeline may be at most 300,000 ms before the final hold.
+- A cell whose first effect is an entrance (`fadeIn`, `popIn`, `slideIn`, `drawIn`) starts hidden; other cells start in their authored state. A dimmed visible cell can `fadeIn` to full opacity, but a fully visible cell cannot enter again. Emphasis on a cell hidden by itself or an ancestor, a cell targeted twice in one parallel group, `drawIn` on dashed or `flowAnimation=1` connectors, and missing or wrong-kind ids are rejected before anything is written. A sequence with no effective visual motion is rejected.
 - Valid steps are stored as JSON in the `drawmeMotion` attribute of the page root cell (wrapping `<mxCell id="0"/>` in a `UserObject` when needed). This is a source edit; `drawio_validate` checks stored motion and reports a page that also has an enabled native page animation.
 - The page is exported to an embedded SVG, then group opacity, transform, and glow become CSS keyframes, connector draw-in uses `pathLength` and `stroke-dashoffset`, and travelling dots use SMIL `animateMotion` along the rendered connector path. A `prefers-reduced-motion` rule shows the final state and hides dots. Persistent connector flow is preserved. A missing cell group or connector path fails before publication, leaving any previous SVG and preview intact.
 - `highlight` and `travel` default to the theme accent: `#60a5fa` on a dark page `background`, `#2563eb` otherwise.
-- The storyboard is one PNG with a captioned frame per sequential step (at most 12, sampled evenly) showing the end state of that step; highlight and travel steps show their accent on the stroke. It proves order and visibility, not easing. When the current model can view images, the storyboard is attached to the result.
+- The storyboard shows captioned end states of visual batches. Parallel steps share one frame; a wait-only batch consumes time without adding a frame. DrawMe samples at most 12 frames evenly across the visual batches, keeping the first and last. Use it to check order and visibility, not easing or playback.
+- Page 1 exported to the default `name.animated.svg` uses `name.storyboard.png`. Otherwise, DrawMe appends `.page-<index>.frames.png` to the full SVG output path (for example, `story.v2.svg.page-2.frames.png`).
+- The storyboard is a persistent, unembedded final PNG. If either side exceeds 2000px, the valid file stays on disk and the tool reports its path without attaching it. Otherwise an image is attached only if the published PNG passes the same checks as a [preview attachment](#preview-attachments-and-cleanup) and the model supports images. A failed read or verification returns `Animate failed:` without claiming an attachment.
 - The motion plays in browsers and in SVGs embedded as images. draw.io itself does not play it.
 
 #### Use
@@ -249,7 +260,7 @@ Actionable warnings include:
 
 Informational observations identify checks intentionally skipped for infinite canvases or omitted/invalid page dimensions. They also identify auto-routed edges whose direct connection line pierces an unrelated shape so the rendered route can receive focused preview review. All normal-page diagnostics are page-specific. Content bounds account for nested container offsets, visible nodes/containers, explicit waypoints, and separately sized edge labels on resolvable explicit routes where practical.
 
-The result text and details also include a readability score:
+A complete report includes a readability score in the result text and details:
 
 - route through vertex: 20 points;
 - edge crossing: 10 points;
@@ -261,6 +272,8 @@ Lower is better, but scores are meaningful only when comparing layout variants o
 #### Use
 
 Fix every error and rerun validation. Fix each warning or record an explicit reviewed-and-acceptable reason before final export. Informational observations do not require correction.
+
+`Validation incomplete` (`complete: false` in details) is not a clean result, even if few findings were reported. Resolve the read or parse problem or address the reported limit (for example, split a large diagram), then validate again.
 
 ```text
 drawio_validate({ "input": "architecture.drawio" })
@@ -304,7 +317,7 @@ drawio_fit_canvas({ "input": "architecture.drawio", "margin": 60 })
 
 ### `drawio_from_mermaid`
 
-Converts Mermaid into an automatically laid-out, editable native `.drawio`. Requires draw.io 30 or newer.
+Converts Mermaid into an automatically laid-out, editable native `.drawio`. Requires draw.io 30.2.4 or newer.
 
 #### Options
 
@@ -317,9 +330,9 @@ Converts Mermaid into an automatically laid-out, editable native `.drawio`. Requ
 Output defaults:
 
 - file input: same directory and stem with `.drawio`;
-- inline Mermaid: `diagram.drawio` in the current working directory.
+- inline Mermaid: `diagram.drawio` in the Pi session's working directory.
 
-Provide exactly one of `mermaid` or `input`. Normally provide `output` explicitly to avoid ambiguous names or accidental replacement.
+Provide exactly one nonblank source: `mermaid` or `input`. Supplying neither or both is a pre-conversion error. Normally provide `output` explicitly to avoid ambiguous names or accidental replacement.
 
 #### Best use
 
@@ -344,13 +357,13 @@ drawio_from_mermaid({
 })
 ```
 
-The converted file is a normal `.drawio` source: it can be validated, previewed, and exported like any other.
+The converted `.drawio` has a finite canvas. Fit it to the content with `drawio_fit_canvas`, then validate, preview, and export it like any other source.
 
 ---
 
 ### `drawio_layout`
 
-Repositions nodes and routes edges in an XML-authored `.drawio` using a safe ELK preset. Requires draw.io 30 or newer.
+Repositions nodes and routes edges on the first page of an XML-authored `.drawio` using a safe ELK preset. It preserves the authored page display settings and leaves other pages unchanged. Requires draw.io 30.2.4 or newer.
 
 #### Options
 
@@ -394,7 +407,7 @@ Searches a bundled local index of more than 10,000 official draw.io shapes.
 | Option | Type | Required | Default | Description |
 | --- | --- | --- | --- | --- |
 | `query` | string | Yes | — | Shape keywords such as `aws lambda`, `uml actor`, `bpmn timer event`, or `k8s pod`. |
-| `limit` | number | No | `10` | Maximum number of ranked results. |
+| `limit` | nonnegative integer | No | `10` | Maximum number of ranked results; `0` returns none. |
 
 Each result contains:
 
@@ -425,7 +438,7 @@ The result:
 
 - lists leaf components;
 - groups components by named container;
-- lists relations between labeled endpoints;
+- lists relations between existing endpoints, using an ID fallback for unlabeled endpoints;
 - uses edge labels as relation verbs;
 - produces a separate section for each page.
 
@@ -467,14 +480,14 @@ drawio_open({ "path": "architecture.drawio" })
 
 | Requirement | Recommended path |
 | --- | --- |
-| Standard diagram with no custom styling and CLI 30+ | Mermaid → `drawio_from_mermaid`. |
+| Standard diagram with no custom styling and Mermaid support | Mermaid → `drawio_from_mermaid`. |
 | Vendor icons, exact UML/BPMN notation, custom styling, swimlanes, containers, precise routing, or multi-page output | Hand-authored uncompressed XML plus `drawio_shapesearch`. |
-| Large hand-authored graph and CLI 30+ | Rough XML → `drawio_layout`. |
-| CLI unavailable or older than 30 | Hand-authored XML; validation and shape search remain available. |
+| Large hand-authored graph and layout support | Rough XML → `drawio_layout`. |
+| CLI unavailable or missing conversion/layout support | Hand-authored XML; validation and shape search remain available. |
 | Existing diagram must be understood | `drawio_explain`, then inspect the source XML. |
 | Existing diagram only needs validation | `drawio_validate`; no CLI check is necessary. |
 | Existing diagram only needs export | `drawio_check` → `drawio_export`; do not rebuild it. |
-| Diagram needs continuous or timed motion | Hand-authored XML with connector flow/page animation metadata → validate → static PNG review → `drawio_export` with `animated:true`. |
+| Diagram needs continuous or timed motion | Validate and review a static PNG. Use `drawio_animate` for typed DrawMe motion or `drawio_export` with `animated:true` for native connector flow or a portable native page sequence. |
 
 DrawMe does not expose a single natural-language-to-file tool. Author or edit Mermaid/XML with normal file tools, then use DrawMe for conversion, layout, validation, rendering, explanation, or opening.
 
@@ -482,22 +495,21 @@ DrawMe does not expose a single natural-language-to-file tool. Author or edit Me
 
 - `.drawio` is always the canonical editable source.
 - Final PNG, SVG, and PDF embed XML by default and can be reopened in draw.io where supported.
-- Verified animated SVG is standalone: it uses SVG/CSS motion rather than draw.io's network-loaded HTML viewer. Connector flow is rendered by draw.io; portable page sequences are compiled after export. A static PNG fallback is recommended for reduced-motion users and consumers that sanitize SVG animation.
+- Verified animated SVG uses SVG/CSS motion rather than draw.io's network-loaded HTML viewer. Connector flow is rendered by draw.io; portable page sequences are compiled after export. If verification reports an unresolved local image dependency, re-embed the image in draw.io and export again. A static PNG fallback is recommended for viewers that sanitize SVG animation.
 - JPG cannot embed XML.
-- Preview PNG is intentionally clean and unembedded for visual inspection. Its successful tool result includes the image when the current model can view images, and the text always states whether it was attached and reports the output path. Each successful replacement removes the prior same-source preview file, and final export removes the latest remaining preview.
+- Preview PNG is intentionally unembedded. See [Preview attachments and cleanup](#preview-attachments-and-cleanup) for when its image is attached or its file is retired.
 - A final embedded PNG normally uses the `.drawio.png` double extension.
 - Multi-page exports should use `pageIndex` and explicit unique output names.
 - `drawio_explain` returns Markdown as text; it does not write a documentation file.
 - `drawio_layout` creates a sibling `.layout.drawio` unless `output` is supplied.
-- Inline Mermaid conversion creates `diagram.drawio` in the working directory unless `output` is supplied.
+- Inline Mermaid conversion creates `diagram.drawio` in the Pi session's working directory unless `output` is supplied.
 
 ## Functional limitations
 
 - Validation cannot inspect compressed pages.
 - Explanation cannot describe compressed pages.
 - Deterministic validation cannot replace visual inspection; rendered clipping, wrapping, contrast, and automatic routes can only be judged from the preview image. When the current model cannot view images, these remain unverified and must be reported as such.
-- Removing a superseded preview file does not rewrite Pi session history: image blocks already stored in earlier tool-result messages can remain visible in the transcript even though only the latest preview file remains on disk.
-- Route-through and crossing analysis is limited to edges with explicit waypoints; dense auto-routed graphs can validate without connector-route warnings.
+- Deterministic route-through and crossing checks apply to explicit waypoint routes. An unchecked auto-route warning means validation could not inspect the rendered route, not that it found a crossing. A direct-path obstruction observation is a hint for preview review, not proof of the rendered route.
 - Shape search covers bundled official draw.io shapes, not arbitrary third-party logos.
 - Mermaid conversion cannot express all draw.io styles, containers, routing, or multi-page behavior.
 - ELK layout accepts only the six registered presets; arbitrary JSON layouts are not exposed.
@@ -505,7 +517,6 @@ DrawMe does not expose a single natural-language-to-file tool. Author or edit Me
 - SVG hosts may sanitize styles or display only a static frame; retain the `.drawio` source and provide a PNG fallback when compatibility matters.
 - Animation preview is structural: the attached review PNG is static. Final animated export verifies generated animation markup but does not attach temporal playback to the model for visual review.
 - The extension does not expose GIF/video rendering, HTML viewers, XML compression/decompression, Python generators, or arbitrary draw.io CLI arguments.
-- A failed operation may be returned as text beginning with `Export failed`, `Layout failed`, `Mermaid conversion failed`, `Explain failed`, or `Open failed`. Treat that result as failure.
 
 ## Authoring references
 

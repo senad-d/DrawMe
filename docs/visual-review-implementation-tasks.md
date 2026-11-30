@@ -1,10 +1,12 @@
 # Visual Review and Fixing Implementation Tasks
 
-## Goal
+> **Historical checklist — not current operating instructions.** This records an earlier design, including its obsolete two-round review and human approval gate. The current `/drawme` workflow allows up to eight correction retries and does not pause for approval. See the [current extension reference](reference.md#commands) and the [workflow in the README](../README.md#the-drawme-workflow).
+
+## Original goal
 
 Make DrawMe's automatic review loop reliably catch and correct canvas, layout, typography, element-overlap, and connector problems before asking for user approval or creating final exports.
 
-## Current gaps
+## Gaps at the time
 
 - `/drawme` injects guidance for the model; it is not an enforced workflow or state machine.
 - The current self-check asks the model to inspect every visual concern at once and caps automatic review at two rounds.
