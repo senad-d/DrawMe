@@ -103,7 +103,7 @@ function countDraftPixels({ chunks, header, width, height }: ReturnType<typeof p
   const channels = header[9] === 2 ? 3 : 4;
   const stride = width * channels;
   const scanlines = inflateSync(Buffer.concat(chunks.IDAT!));
-  expect(scanlines.length).toBe((stride + 1) * height);
+  expect(scanlines).toHaveLength((stride + 1) * height);
   let above = Buffer.alloc(stride);
   let row = Buffer.alloc(stride);
   let pixels = 0;
