@@ -13,29 +13,45 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type, type Static } from "typebox";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { open, readFile, realpath, stat } from "node:fs/promises";
 import {
+  FEATURE_MIN,
+  INDEX_MIN,
+  LAYOUT_PRESETS,
+  MAX_REVIEW_SIDE,
   applyLayout,
   convertMermaid,
   exportDiagram,
   openFile,
+  rendererUnavailable,
   resolveBinary,
+  type DrawioInfo,
   type ExportFormat,
-  type LayoutPreset,
+  type ExportMode,
 } from "./drawio";
+import { sessionPath } from "./diagram-files";
+import { inspectPng } from "./png";
 import { validateFile } from "./validate";
 import { fitCanvasFile } from "./fitcanvas";
 import { searchShapes } from "./shapesearch";
 import { explainFile } from "./explain";
-import { drawmeWorkflow } from "./workflow";
+import { drawmeWorkflow, rendererFeatures } from "./workflow";
 import { animateDiagram } from "./animate";
-import { MOTION_EFFECTS, SLIDE_DIRECTIONS } from "./motion";
+import { DEFAULT_HOLD_MS, MOTION_EFFECTS, SLIDE_DIRECTIONS } from "./motion";
+import { MAX_STORYBOARD_FRAMES } from "./storyboard";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REF_DIR = resolve(HERE, "..", "assets", "references");
 
-const FORMAT = Type.Union([Type.Literal("png"), Type.Literal("svg"), Type.Literal("pdf"), Type.Literal("jpg")]);
-const MODE = Type.Union([Type.Literal("preview"), Type.Literal("final")]);
+const FORMATS = ["png", "svg", "pdf", "jpg"] as const satisfies readonly ExportFormat[];
+const MODES = ["preview", "final"] as const satisfies readonly ExportMode[];
+const FORMAT = Type.Union(FORMATS.map((format) => Type.Literal(format)));
+const MODE = Type.Union(MODES.map((mode) => Type.Literal(mode)));
+const NATIVE_ANIMATION_HELP = "animated-svg verifies native page sequences or connector flow. For stored DrawMe motion, use drawio_animate with input and omit steps.";
+const EXPORT_USAGE = `Usage: /drawme-export <file> [png|svg|animated-svg|pdf|jpg]\n${NATIVE_ANIMATION_HELP}`;
+const NO_IMAGE_MODEL = "the current model cannot view images or its image support is unknown";
 
 const exportParams = Type.Object({
   input: Type.String({ description: "Path to the .drawio source file" }),
@@ -43,10 +59,10 @@ const exportParams = Type.Object({
   mode: Type.Optional(MODE),
   output: Type.Optional(Type.String({ description: "Output path; defaults next to the input" })),
   scale: Type.Optional(Type.Number({ description: "Raster scale for a final PNG/JPG (default 2)" })),
-  width: Type.Optional(Type.Number({ description: "Target width in px; overrides scale. Preview uses 2000" })),
+  width: Type.Optional(Type.Integer({ minimum: 1, description: "Target width in pixels; overrides raster scale subject to size limits. SVG padding is added after sizing; PDF uses authored page bounds" })),
   transparent: Type.Optional(Type.Boolean({ description: "Transparent background (PNG only)" })),
   border: Type.Optional(Type.Number({ description: "Outer margin in px around the content (default 40, matching drawio_fit_canvas)" })),
-  pageIndex: Type.Optional(Type.Number({ description: "1-based page to export from a multi-page file" })),
+  pageIndex: Type.Optional(Type.Integer({ minimum: 1, description: `1-based page to export (default first page). Explicit selection requires draw.io ${INDEX_MIN} or later` })),
   embed: Type.Optional(
     Type.Boolean({ description: "Embed diagram XML for an editable output. Default: on for final PNG/SVG/PDF, off for preview" }),
   ),
@@ -81,36 +97,95 @@ const animateParams = Type.Object({
     Type.Array(motionStep, { description: "Motion steps in order. Omit to re-export the motion already stored on the page" }),
   ),
   loop: Type.Optional(Type.Boolean({ description: "Repeat the sequence (default true)" })),
-  hold: Type.Optional(Type.Number({ description: "Pause in ms on the final state before a loop restarts (default 1600)" })),
-  pageIndex: Type.Optional(Type.Number({ description: "1-based page to animate (default 1)" })),
+  hold: Type.Optional(Type.Number({ description: `Pause on the final state in ms (default ${DEFAULT_HOLD_MS})` })),
+  pageIndex: Type.Optional(Type.Integer({ minimum: 1, description: `1-based page to animate (default 1). Explicit selection requires draw.io ${INDEX_MIN} or later` })),
   output: Type.Optional(Type.String({ description: "Animated SVG path (default <name>.animated.svg next to the input)" })),
   storyboard: Type.Optional(
-    Type.Boolean({ description: "Render <name>.storyboard.png with one frame per step for review (default true)" }),
+    Type.Boolean({ description: `Save a PNG with up to ${MAX_STORYBOARD_FRAMES} sampled visual batch end states (default true)` }),
   ),
 });
 
-const textResult = (text: string, details: unknown = {}) => ({ content: [{ type: "text" as const, text }], details });
+const textResult = <T>(text: string, details: T) => ({ content: [{ type: "text" as const, text }], details });
 
-/**
- * Whether the active model accepts image blocks. Unknown models fail open
- * (attach the image) like Pi's built-in read tool; the provider layer replaces
- * unsupported images with a text placeholder, so failing open is always safe.
- */
-function modelSupportsImages(ctx: ExtensionContext | undefined): boolean {
-  return ctx?.model?.input.includes("image") ?? true;
+type ReviewImage = { type: "image"; data: string; mimeType: "image/png" };
+interface PreviewReceipt {
+  source: string;
+  pageIndex: number;
+  toolCallId: string;
+  sha256: string;
 }
 
-async function exportResult(text: string, result: Awaited<ReturnType<typeof exportDiagram>>, attachImage: boolean) {
-  const content: (
-    | { type: "text"; text: string }
-    | { type: "image"; data: string; mimeType: "image/png" }
-  )[] = [{ type: "text", text }];
-  const imageAttached = result.mode === "preview" && result.format === "png" && attachImage;
-  if (imageAttached) {
-    const png = await readFile(result.output);
-    content.push({ type: "image", data: png.toString("base64"), mimeType: "image/png" });
+function reviewResult(lines: string[], details: object, image?: ReviewImage) {
+  const { content } = textResult(lines.join("\n"), details);
+  return { content: image ? [...content, image] : content, details: { ...details, imageAttached: image !== undefined } };
+}
+
+function reviewFailure(operation: string, error: unknown) {
+  const message = error instanceof Error ? error.message : String(error);
+  return reviewResult([`${operation} failed: ${message}`], { error: message });
+}
+
+function modelSupportsImages(ctx: ExtensionContext | undefined): boolean {
+  const input = ctx?.model?.input;
+  return Array.isArray(input) && input.includes("image");
+}
+
+function optionalSessionPath(cwd: string, operand: string | undefined): string | undefined {
+  return operand === undefined ? undefined : sessionPath(cwd, operand);
+}
+
+function cliNotice(info: DrawioInfo): string {
+  return info.available
+    ? `draw.io ${info.version ?? "(unknown version)"} — ${info.binary}\n${rendererFeatures(info)}`
+    : rendererUnavailable(info);
+}
+
+async function readPublishedPng(path: string, expectedDigest: string | undefined) {
+  if (!(await stat(path)).isFile()) throw new Error(`published PNG is not a regular file: ${path}`);
+  // Recheck the opened descriptor; a replaced path must not make us read a pipe.
+  const file = await open(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+  try {
+    if (!(await file.stat()).isFile()) throw new Error(`published PNG is not a regular file: ${path}`);
+    const bytes = await file.readFile();
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    if (sha256 !== expectedDigest) throw new Error(`published PNG no longer matches the verified export: ${path}`);
+    const { width, height, editable } = inspectPng(bytes);
+    if (editable) throw new Error(`published review PNG contains editable diagram metadata: ${path}`);
+    return { bytes, sha256, width, height, fitsReview: Math.max(width, height) <= MAX_REVIEW_SIDE };
+  } finally {
+    await file.close();
   }
-  return { content, details: { ...result, imageAttached } };
+}
+
+function pngImage(bytes: Buffer): ReviewImage {
+  return { type: "image", mimeType: "image/png", data: bytes.toString("base64") };
+}
+
+function hasComparablePreview(ctx: ExtensionContext, current: PreviewReceipt): boolean {
+  try {
+    const entries = ctx.sessionManager?.buildSessionProjection?.().entries;
+    if (!entries) return false;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const { sourceEntry, messages } = entries[i];
+      if (sourceEntry.type !== "message") continue;
+      const stored = sourceEntry.message;
+      if (stored.role !== "toolResult" || stored.isError || stored.toolName !== "drawio_export" || stored.toolCallId === current.toolCallId) continue;
+      const details = stored.details as { imageAttached?: boolean; previewReceipt?: PreviewReceipt } | undefined;
+      const prior = details?.previewReceipt;
+      if (details?.imageAttached !== true || !prior || prior.toolCallId !== stored.toolCallId ||
+          prior.source !== current.source || prior.pageIndex !== current.pageIndex ||
+          typeof prior.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(prior.sha256)) continue;
+      // Pi can re-encode tool images before storage. A context replacement can
+      // retain the same details/call ID, so compare with the stored image itself.
+      const image = stored.content.find((block) => block.type === "image");
+      if (image?.data && messages.some((message) => message.role === "toolResult" &&
+          message.toolName === stored.toolName && message.toolCallId === prior.toolCallId &&
+          message.content.some((block) => block.type === "image" && block.mimeType === image.mimeType && block.data === image.data))) return true;
+    }
+  } catch {
+    // Missing or unavailable session projection is not attachment evidence.
+  }
+  return false;
 }
 
 export default function drawme(pi: ExtensionAPI): void {
@@ -118,23 +193,12 @@ export default function drawme(pi: ExtensionAPI): void {
     name: "drawio_check",
     label: "draw.io: check CLI",
     description:
-      "Detect the draw.io desktop CLI: returns the binary path, version, and whether it supports Mermaid import / the --layout pass (both need v30+). Call before exporting.",
+      `Detect the draw.io desktop CLI: returns the binary path, version, and whether Mermaid import and the --layout pass are supported (require ${FEATURE_MIN} or later). Call before exporting.`,
     promptSnippet: "Check whether the draw.io CLI is available before exporting a diagram.",
     parameters: Type.Object({}),
     async execute() {
       const info = await resolveBinary();
-      if (!info.available) {
-        return textResult(
-          "draw.io CLI not found. Install with `brew install --cask drawio` (macOS) or from " +
-            "https://github.com/jgraph/drawio-desktop/releases. You can still author .drawio XML without it.",
-          info,
-        );
-      }
-      return textResult(
-        `draw.io available: ${info.binary}\nversion: ${info.version} (major ${info.major})\n` +
-          `Mermaid import / --layout: ${info.supportsMermaid ? "supported (v30+)" : "unsupported (needs v30+)"}`,
-        info,
-      );
+      return textResult(cliNotice(info), info);
     },
   });
 
@@ -142,15 +206,20 @@ export default function drawme(pi: ExtensionAPI): void {
     name: "drawio_export",
     label: "draw.io: export",
     description:
-      "Export a .drawio file to PNG/SVG/PDF/JPG via the draw.io CLI. Set animated:true for a verified final SVG: persistent flowAnimation connectors are preserved and portable page visibility/opacity/fade/wait sequences are compiled into standalone SVG CSS with a reduced-motion fallback. Animated export rejects static output and unsupported sequence effects. A successful mode:'preview' PNG is clean, width-capped, and never embedded; when the current model can view images it is attached to the tool result for visual review, and the result text always states whether it was attached. A successful preview or final export can retire superseded files still owned by a preview of the same source. A replacement preview asks for a fixed/not-fixed/regressed verdict against the prior image. mode:'final' creates the deliverable (embedded editable output; truncated PNG IEND is repaired). SVG output is pinned to the authored colors so it matches PNG/PDF in every viewer, including dark-mode ones.",
+      "Export a .drawio file to PNG/SVG/PDF/JPG via the draw.io CLI. Set animated:true for a verified final SVG: persistent flowAnimation connectors are preserved and native page visibility/opacity/fade/wait sequences are compiled into standalone SVG CSS with a reduced-motion fallback. Animated export rejects static output and unsupported sequence effects. For stored DrawMe motion, use drawio_animate with input and omit steps. " +
+      `A mode:'preview' PNG has neither side above ${MAX_REVIEW_SIDE}px and never embeds editable XML. The result states whether a checked image was attached for the current model. A successful preview or final export can retire superseded files still tracked as previews of the same source; compare only when a comparable prior attachment is still in context. ` +
+      "mode:'final' creates the deliverable (editable PNG/SVG/PDF by default). SVG output uses the authored colors even in dark-mode viewers.",
     promptSnippet:
       "Export a .drawio to PNG/SVG/PDF/JPG; set animated:true for a verified final animated SVG. Preview mode attaches a PNG for visual review when supported.",
     parameters: exportParams,
-    async execute(_id, params, _signal, _onUpdate, ctx) {
+    async execute(id, params, signal, _onUpdate, ctx) {
       try {
-        // Tool arguments can contain undeclared properties. Never forward an executable selector.
-        const r = await exportDiagram({ ...params, binary: undefined });
-        const canView = modelSupportsImages(ctx);
+        const cwd = ctx?.cwd ?? process.cwd();
+        const input = sessionPath(cwd, params.input);
+        const { format, mode, scale, width, transparent, border, pageIndex, embed, animated } = params;
+        // Forward only the public options plus Pi's own abort signal.
+        const r = await exportDiagram({ input, output: optionalSessionPath(cwd, params.output),
+          format, mode, scale, width, transparent, border, pageIndex, embed, animated, signal });
         const lines = [`Exported ${r.output}`, `format=${r.format} mode=${r.mode} embed=${r.embed} animated=${r.animated}`];
         if (r.animation) {
           lines.push(
@@ -165,22 +234,21 @@ export default function drawme(pi: ExtensionAPI): void {
         }
         const versionSuffix = r.version ? ` (${r.version})` : "";
         lines.push(`binary=${r.binary}${versionSuffix}`);
-        if (r.mode === "preview" && r.format === "png") {
-          if (!canView) {
-            lines.push(
-              "Preview image NOT attached: the current model cannot view images. Do not describe or judge the render; review structurally with drawio_validate and drawio_explain, and share the exported path so the user can view it.",
-            );
-          } else if (r.replacedPreview) {
-            lines.push(
-              "Preview image attached below. It replaces the previous preview, whose image is still visible earlier in this conversation: compare the two at each finding you addressed and record a verdict — fixed, not fixed, or regressed — before editing further.",
-            );
-          } else {
-            lines.push("Preview image attached below. Critique it against the current review pass's checklist before editing the source.");
-          }
+        if (r.mode !== "preview" || r.format !== "png") return reviewResult(lines, r);
+
+        const png = await readPublishedPng(r.output, r.artifactSha256);
+        if (!png.fitsReview) throw new Error(`published preview exceeds the ${MAX_REVIEW_SIDE}px review limit: ${r.output}`);
+        if (!modelSupportsImages(ctx)) {
+          lines.push(`Preview image NOT attached: ${NO_IMAGE_MODEL}. Do not describe or judge the render; review structurally with drawio_validate and drawio_explain, and share the exported path so the user can view it.`);
+          return reviewResult(lines, r);
         }
-        return exportResult(lines.join("\n"), r, canView);
+        const previewReceipt: PreviewReceipt = { source: await realpath(input), pageIndex: pageIndex ?? 1, toolCallId: id, sha256: png.sha256 };
+        lines.push(hasComparablePreview(ctx, previewReceipt)
+          ? "Preview image attached below. A prior preview of this page is still visible in the model context: compare with the latest comparable image at each finding you addressed and record a verdict — fixed, not fixed, or regressed — before editing further."
+          : "Preview image attached below. Critique it against the current review pass's checklist before editing the source.");
+        return reviewResult(lines, { ...r, previewReceipt }, pngImage(png.bytes));
       } catch (e) {
-        return textResult(`Export failed: ${(e as Error).message}`, { error: (e as Error).message });
+        return reviewFailure("Export", e);
       }
     },
   });
@@ -189,13 +257,18 @@ export default function drawme(pi: ExtensionAPI): void {
     name: "drawio_animate",
     label: "draw.io: animate",
     description:
-      "Animate an existing .drawio page and export a verified standalone animated SVG. Pass ordered motion steps (fadeIn, fadeOut, dim, popIn, slideIn, drawIn, highlight, travel, wait) with cell ids, optional duration, stagger, parallel, direction, and color. Cells whose first effect is an entrance start hidden. The steps are validated against the page, stored on the page root cell (a source edit), compiled to CSS keyframes and SMIL connector dots with a reduced-motion fallback, and injected into a draw.io SVG export. Omit steps to re-export the stored motion after layout edits. By default a storyboard PNG shows the end state of each step as a captioned frame grid; when the current model can view images it is attached. The storyboard is static: it proves order and visibility, not easing. Effects play in browsers and SVG image embeds; draw.io itself does not play them. Persistent flowAnimation connectors are kept. highlight and travel default to the page theme's accent, and the SVG keeps the authored theme colors in every viewer.",
+      "Animate an existing .drawio page and export a verified standalone animated SVG. Pass ordered motion steps (fadeIn, fadeOut, dim, popIn, slideIn, drawIn, highlight, travel, wait) with cell ids, optional duration, stagger, parallel, direction, and color. Cells whose first effect is an entrance start hidden. The steps are validated against the page, stored on the page root cell (a source edit), compiled to CSS keyframes and SMIL connector dots with a reduced-motion fallback, and injected into a draw.io SVG export. Omit steps to re-export stored motion after layout edits. " +
+      `By default a storyboard PNG samples up to ${MAX_STORYBOARD_FRAMES} visual batch ends; parallel steps share a batch and standalone waits add no frame. It is a persistent file even if too large to attach for review. The storyboard checks order and visibility, not easing. ` +
+      "Effects play in browsers and SVG image embeds; draw.io itself does not play them. Persistent flowAnimation connectors are kept. highlight and travel default to the page theme's accent, and the SVG keeps the authored theme colors in every viewer.",
     promptSnippet:
       "Add motion to a .drawio page (draw-in connectors, pop/slide entrances, highlights, travelling dots, cascades) and export a verified animated SVG with a storyboard.",
     parameters: animateParams,
-    async execute(_id, params, _signal, _onUpdate, ctx) {
+    async execute(_id, params, signal, _onUpdate, ctx) {
       try {
-        const r = await animateDiagram({ ...params, binary: undefined });
+        const cwd = ctx?.cwd ?? process.cwd();
+        const { input, output, steps, loop, hold, pageIndex, storyboard } = params;
+        const r = await animateDiagram({ input: sessionPath(cwd, input), output: optionalSessionPath(cwd, output),
+          steps, loop, hold, pageIndex, storyboard, signal });
         const playback = r.loop ? `loop every ${r.durationMs}ms` : "plays once";
         const lines = [
           `Animated ${r.output} (page '${r.page}')`,
@@ -204,31 +277,26 @@ export default function drawme(pi: ExtensionAPI): void {
             ? `Stored the motion on the page root cell of ${r.source}. This is a source edit: run drawio_validate.`
             : `Re-used the motion stored in ${r.source}.`,
         ];
-        const content: ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: "image/png" })[] = [];
-        let imageAttached = false;
+        let image: ReviewImage | undefined;
         if (r.storyboard) {
-          const sampled =
-            r.storyboardFramesTotal !== r.storyboardFrames ? ` (sampled from ${r.storyboardFramesTotal} steps)` : "";
+          const sampled = r.storyboardFramesTotal !== undefined && r.storyboardFramesTotal !== r.storyboardFrames
+            ? ` (sampled from ${r.storyboardFramesTotal} visual batches)` : "";
           lines.push(`Storyboard: ${r.storyboard}, ${r.storyboardFrames} frame(s)${sampled}`);
-          if (modelSupportsImages(ctx)) {
-            imageAttached = true;
-            lines.push(
-              "Storyboard attached below. Check each frame's caption against the intended order: the right cells visible, hidden, dimmed, or accented at each step, and nothing appearing before what it depends on.",
-            );
+          const png = await readPublishedPng(r.storyboard, r.storyboardSha256);
+          if (!modelSupportsImages(ctx)) {
+            lines.push(`Storyboard NOT attached: ${NO_IMAGE_MODEL}. Check the step order structurally instead.`);
+          } else if (!png.fitsReview) {
+            lines.push(`Storyboard NOT attached: its ${png.width}×${png.height}px dimensions exceed the ${MAX_REVIEW_SIDE}px per-side review limit. The published file is available at the path above.`);
           } else {
-            lines.push("Storyboard NOT attached: the current model cannot view images. Check the step order structurally instead.");
+            image = pngImage(png.bytes);
+            lines.push("Storyboard attached below. Check each frame's caption against the intended order and visibility; nothing should appear before what it depends on.");
           }
         }
         const versionLabel = r.version ? ` (${r.version})` : "";
         lines.push(`binary=${r.binary}${versionLabel}`);
-        content.push({ type: "text", text: lines.join("\n") });
-        if (imageAttached && r.storyboard) {
-          const png = await readFile(r.storyboard);
-          content.push({ type: "image", data: png.toString("base64"), mimeType: "image/png" });
-        }
-        return { content, details: { ...r, imageAttached } };
+        return reviewResult(lines, r, image);
       } catch (e) {
-        return textResult(`Animate failed: ${(e as Error).message}`, { error: (e as Error).message });
+        return reviewFailure("Animate", e);
       }
     },
   });
@@ -240,16 +308,17 @@ export default function drawme(pi: ExtensionAPI): void {
       "Structurally lint a .drawio file: errors for dangling endpoints, duplicate/reserved ids, broken parents, and missing/malformed vertex or edge geometry; actionable warnings for overlap, page/containment bounds, conservative readability defects, explicit routes through shapes or across edges, pinned anchors facing away from the next route direction, edge labels likely overlapping shapes, labels sitting on their own line, labels landing on a bend of their own connector or on another routed connector, and auto-routed edges (no waypoints) whose routing cannot be checked. Auto-routed edges whose direct path pierces a shape are called out as preview-review observations. Give every edge facing-side anchors and explicit waypoints so deterministic route checks engage. Reports observations and a readability score. Deterministic and does not launch draw.io. Compressed pages cannot be linted and are reported as skipped. Fix boundary/margin/empty-space warnings (and make room for overlapping elements) by spreading elements and running drawio_fit_canvas — never by shrinking content. Run after every source edit and before exporting.",
     promptSnippet: "Lint a .drawio after every source edit and before exporting.",
     parameters: Type.Object({ input: Type.String({ description: "Path to the .drawio file" }) }),
-    async execute(_id, params) {
-      const r = await validateFile(params.input);
+    async execute(_id, params, _signal, _onUpdate, ctx) {
+      const r = await validateFile(sessionPath(ctx?.cwd ?? process.cwd(), params.input));
       const lines = [
+        ...(!r.complete ? [`Validation incomplete${r.limit ? ` (limit: ${r.limit})` : ""}; do not treat this report as clean.`] : []),
         `Errors (${r.errors.length}):`,
         ...(r.errors.length > 0 ? r.errors.map((error) => `- ${error}`) : ["- none"]),
         `Actionable warnings (${r.warnings.length}):`,
         ...(r.warnings.length > 0 ? r.warnings.map((warning) => `- ${warning}`) : ["- none"]),
         `Informational observations (${r.observations.length}):`,
         ...(r.observations.length > 0 ? r.observations.map((observation) => `- ${observation}`) : ["- none"]),
-        `Readability score: ${r.score.total} (route-through=${r.score.through}, crossings=${r.score.crossings}, overlaps=${r.score.overlaps}, anchors=${r.score.anchors}; lower is better for variants of this graph)`,
+        ...(r.complete ? [`Readability score: ${r.score.total} (route-through=${r.score.through}, crossings=${r.score.crossings}, overlaps=${r.score.overlaps}, anchors=${r.score.anchors}; lower is better for variants of this graph)`] : []),
         `${r.errors.length} error(s), ${r.warnings.length} unresolved warning(s)`,
       ];
       return textResult(lines.join("\n"), r);
@@ -268,9 +337,11 @@ export default function drawme(pi: ExtensionAPI): void {
       margin: Type.Optional(Type.Number({ description: "Outer margin in px between content and page edge (default 40)" })),
       output: Type.Optional(Type.String({ description: "Output path (default: overwrite the input)" })),
     }),
-    async execute(_id, params) {
+    async execute(_id, params, _signal, _onUpdate, ctx) {
       try {
-        const r = await fitCanvasFile(params);
+        const cwd = ctx?.cwd ?? process.cwd();
+        const r = await fitCanvasFile({ input: sessionPath(cwd, params.input),
+          margin: params.margin, output: optionalSessionPath(cwd, params.output) });
         const lines = r.pages.map((page) => {
           if (page.status === "skipped") return `page '${page.page}': skipped (${page.reason ?? "unknown"})`;
           const beforeText =
@@ -286,7 +357,7 @@ export default function drawme(pi: ExtensionAPI): void {
           return `page '${page.page}': ${beforeText} → ${afterText} (margin ${r.margin}px${shiftText})`;
         });
         lines.push(
-          r.changed
+          r.changed || r.output !== r.input
             ? `Wrote ${r.output}. This is a source edit: run drawio_validate next, then re-export the preview.`
             : "No changes were needed.",
         );
@@ -301,16 +372,20 @@ export default function drawme(pi: ExtensionAPI): void {
     name: "drawio_from_mermaid",
     label: "draw.io: from Mermaid",
     description:
-      "Convert Mermaid text to a native .drawio (structure + automatic layout) via the CLI. Best for standard diagram types (flowchart, sequence, class, state, ER, gantt, mindmap) with no custom styling. Requires draw.io v30+ (check with drawio_check). Provide `mermaid` (inline text) or `input` (a .mmd path).",
-    promptSnippet: "Convert Mermaid text into a native .drawio with automatic layout (needs draw.io v30+).",
+      `Convert Mermaid to a finite, editable .drawio (structure + automatic layout) via the CLI. Best for standard diagram types with no custom styling. Requires draw.io ${FEATURE_MIN} or later (check with drawio_check). Provide exactly one of \`mermaid\` (inline text) and \`input\` (a .mmd path).`,
+    promptSnippet: `Convert Mermaid text into a native .drawio with automatic layout (needs draw.io ${FEATURE_MIN} or later).`,
     parameters: Type.Object({
       mermaid: Type.Optional(Type.String({ description: "Inline Mermaid diagram text" })),
       input: Type.Optional(Type.String({ description: "Path to a .mmd file (alternative to `mermaid`)" })),
       output: Type.Optional(Type.String({ description: "Output .drawio path" })),
     }),
-    async execute(_id, params) {
+    async execute(_id, params, _signal, _onUpdate, ctx) {
       try {
-        const r = await convertMermaid({ ...params, binary: undefined });
+        const cwd = ctx?.cwd ?? process.cwd();
+        // Do not turn a blank file argument into the session directory.
+        const input = params.input?.trim() ? sessionPath(cwd, params.input) : undefined;
+        const output = optionalSessionPath(cwd, params.output) ?? (input === undefined ? sessionPath(cwd, "diagram.drawio") : undefined);
+        const r = await convertMermaid({ input, output, mermaid: params.mermaid });
         const versionSuffix = r.version ? ` (${r.version})` : "";
         return textResult(`Converted Mermaid → ${r.output}\nbinary=${r.binary}${versionSuffix}`, r);
       } catch (e) {
@@ -323,26 +398,20 @@ export default function drawme(pi: ExtensionAPI): void {
     name: "drawio_layout",
     label: "draw.io: auto-layout",
     description:
-      "Re-place nodes and route edges in a .drawio using an ELK layout preset via the CLI — for large or graph-heavy diagrams you don't want to hand-place. Requires draw.io v30+. Writes a sibling <name>.layout.drawio by default (pass `output` to overwrite the input).",
-    promptSnippet: "Auto-lay-out a large .drawio with an ELK preset (needs draw.io v30+).",
+      `Re-place nodes and route edges on the first page of a .drawio using an ELK layout preset. Preserves authored page settings and other pages. Requires draw.io ${FEATURE_MIN} or later. Writes a sibling <name>.layout.drawio by default (pass \`output\` to overwrite the input).`,
+    promptSnippet: `Auto-lay-out a large .drawio with an ELK preset (needs draw.io ${FEATURE_MIN} or later).`,
     parameters: Type.Object({
       input: Type.String({ description: "Path to the .drawio file" }),
-      preset: Type.Union([
-        Type.Literal("verticalFlow"),
-        Type.Literal("horizontalFlow"),
-        Type.Literal("verticalTree"),
-        Type.Literal("horizontalTree"),
-        Type.Literal("radialTree"),
-        Type.Literal("organic"),
-      ]),
+      preset: Type.Union(LAYOUT_PRESETS.map((preset) => Type.Literal(preset))),
       output: Type.Optional(Type.String({ description: "Output path (default: sibling .layout.drawio)" })),
     }),
-    async execute(_id, params) {
+    async execute(_id, params, _signal, _onUpdate, ctx) {
       try {
+        const cwd = ctx?.cwd ?? process.cwd();
         const r = await applyLayout({
-          input: params.input,
-          preset: params.preset as LayoutPreset,
-          output: params.output,
+          input: sessionPath(cwd, params.input),
+          preset: params.preset,
+          output: optionalSessionPath(cwd, params.output),
         });
         return textResult(`Laid out (${r.preset}) → ${r.output}`, r);
       } catch (e) {
@@ -359,13 +428,13 @@ export default function drawme(pi: ExtensionAPI): void {
     promptSnippet: "Look up the exact official style= string for a draw.io shape by keyword.",
     parameters: Type.Object({
       query: Type.String({ description: "Keywords, e.g. 'aws lambda' or 'uml actor'" }),
-      limit: Type.Optional(Type.Number({ description: "Max results (default 10)" })),
+      limit: Type.Optional(Type.Integer({ minimum: 0, description: "Max results (default 10)" })),
     }),
-    execute(_id, params) {
-      const matches = searchShapes(params.query, params.limit ?? 10);
-      if (matches.length === 0) return Promise.resolve(textResult(`No shapes matched "${params.query}".`, { matches }));
+    async execute(_id, params) {
+      const matches = searchShapes(params.query, params.limit);
+      if (matches.length === 0) return textResult(`No shapes matched "${params.query}".`, { matches });
       const lines = matches.map((m) => `${m.title}  (${m.w}x${m.h})\n  ${m.style}`);
-      return Promise.resolve(textResult(lines.join("\n"), { matches }));
+      return textResult(lines.join("\n"), { matches });
     },
   });
 
@@ -376,9 +445,9 @@ export default function drawme(pi: ExtensionAPI): void {
       "Describe an existing .drawio as structured Markdown (components grouped by container, relations with edge-label verbs, per page). Useful for a README/PR summary or to read a diagram back before editing. No draw.io CLI needed. Compressed pages cannot be described.",
     promptSnippet: "Describe an existing .drawio as Markdown (components + relations).",
     parameters: Type.Object({ input: Type.String({ description: "Path to the .drawio file" }) }),
-    async execute(_id, params) {
+    async execute(_id, params, _signal, _onUpdate, ctx) {
       try {
-        const md = await explainFile(params.input);
+        const md = await explainFile(sessionPath(ctx?.cwd ?? process.cwd(), params.input));
         return textResult(md, { markdown: md });
       } catch (e) {
         return textResult(`Explain failed: ${(e as Error).message}`, { error: (e as Error).message });
@@ -393,10 +462,11 @@ export default function drawme(pi: ExtensionAPI): void {
       "Open a .drawio source or a PNG, SVG, PDF, or JPEG export in the OS default application so the user can review it or fine-tune the source.",
     promptSnippet: "Open a .drawio or supported export in the desktop app.",
     parameters: Type.Object({ path: Type.String({ description: "Path to an existing diagram or supported export" }) }),
-    async execute(_id, params) {
+    async execute(_id, params, _signal, _onUpdate, ctx) {
       try {
-        const r = await openFile(params.path);
-        return textResult(`Opened ${params.path} (${r.opener})`, r);
+        const path = sessionPath(ctx?.cwd ?? process.cwd(), params.path);
+        const r = await openFile(path);
+        return textResult(`Open request accepted for ${path} (${r.opener})`, r);
       } catch (e) {
         return textResult(`Open failed: ${(e as Error).message}`, { error: (e as Error).message });
       }
@@ -424,40 +494,34 @@ export default function drawme(pi: ExtensionAPI): void {
           diagramTypes: await readReference("diagram-types.md"),
           xmlAuthoring: await readReference("xml-authoring.md"),
           stylePresets: await readReference("style-presets.md"),
-          mermaidAuthoring: cli.supportsMermaid ? await readReference("mermaid-authoring.md") : null,
+          mermaidAuthoring: cli.available && cli.supportsMermaid ? await readReference("mermaid-authoring.md") : null,
         }),
+        { deliverAs: "followUp" },
       );
     },
   });
 
   pi.registerCommand("drawme-check", {
-    description: "Check whether the draw.io CLI is available",
+    description: "Check the draw.io CLI version, path, and Mermaid/layout support",
     handler: async (_args, ctx) => {
       const info = await resolveBinary();
-      ctx.ui.notify(
-        info.available ? `draw.io ${info.version} — ${info.binary}` : "draw.io CLI not found (macOS: brew install --cask drawio)",
-        info.available ? "info" : "error",
-      );
+      ctx.ui.notify(cliNotice(info), info.available ? "info" : "error");
     },
   });
 
   pi.registerCommand("drawme-export", {
-    description: "Export a .drawio file: /drawme-export <file> [png|svg|animated-svg|pdf|jpg]",
+    description: `Export a .drawio file: /drawme-export <file> [png|svg|animated-svg|pdf|jpg]. ${NATIVE_ANIMATION_HELP}`,
     handler: async (args, ctx) => {
-      const parts = args.trim().split(/\s+/).filter(Boolean);
-      if (parts.length === 0) {
-        ctx.ui.notify("Usage: /drawme-export <file> [png|svg|animated-svg|pdf|jpg]", "info");
-        return;
-      }
-      const [input, requestedFormat = "png"] = parts;
+      const [operand, requestedFormat = "png"] = args.trim().split(/\s+/).filter(Boolean);
       const animated = requestedFormat === "animated-svg";
-      const format = animated ? "svg" : requestedFormat;
-      if (!["png", "svg", "pdf", "jpg"].includes(format)) {
-        ctx.ui.notify("Usage: /drawme-export <file> [png|svg|animated-svg|pdf|jpg]", "info");
+      const format = animated ? "svg" : FORMATS.find((candidate) => candidate === requestedFormat);
+      if (!operand || !format) {
+        ctx.ui.notify(EXPORT_USAGE, "info");
         return;
       }
       try {
-        const r = await exportDiagram({ input, format: format as ExportFormat, mode: "final", animated });
+        const input = sessionPath(ctx.cwd ?? process.cwd(), operand);
+        const r = await exportDiagram({ input, format, mode: "final", animated });
         let status = "";
         if (r.animation) status = " (animation verified)";
         else if (r.repaired) status = " (repaired PNG)";
