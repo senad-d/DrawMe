@@ -1170,9 +1170,10 @@ function admitNativeAnimation(root: DomEl, cells: DomEl[], report: ValidationRep
   }
 }
 
-function admitStoredMotion(model: DomEl, ids: ById, origins: Map<DomEl, number>, report: ValidationReport): void {
+function admitStoredMotion(raw: string, ids: ById, origins: Map<DomEl, number>, report: ValidationReport): void {
   const stage = "stored motion analysis";
-  const steps = timelineSteps(readStoredMotion(model), "motion", stage, report);
+  const steps = timelineSteps(raw, "motion", stage, report);
+  if (steps.length === 0) return; // Cannot reach motion cell construction without steps.
   report.spend(stage, 8 * steps.length);
   const visits = new Map<string, number>();
   for (const raw of steps) {
@@ -1192,6 +1193,30 @@ function admitStoredMotion(model: DomEl, ids: ById, origins: Map<DomEl, number>,
   }
   // The compiler snapshots tracked cells for each visual batch.
   report.spend(stage, steps.length * visits.size);
+  // The analyzer builds a map and walks authored visibility for every vertex and edge,
+  // not just ones named by the timeline. Use the already-computed chain costs.
+  report.spend("stored motion cell ancestry", ids.size);
+  for (const cell of ids.values()) {
+    if (attr(cell, "vertex") === "1" || attr(cell, "edge") === "1") {
+      report.spend("stored motion cell ancestry", origins.get(cell) ?? 1);
+    }
+  }
+}
+
+type AnalysisFinding = (severity: Severity, render: () => string) => void;
+
+function analyzeWithFindings<T extends Partial<Record<Severity, string[]>> | null>(
+  analyze: (input: DomEl, emit: AnalysisFinding) => T, input: DomEl, report: ValidationReport, find: Finding,
+): T {
+  const analysis = analyze(input, (severity, render) => {
+    find(severity, render);
+    report.stopDiagnosticsAtCap();
+  });
+  // Streamed findings are not returned again in the analysis result.
+  for (const severity of ["errors", "warnings", "observations"] as const) {
+    for (const message of analysis?.[severity] ?? []) find(severity, message);
+  }
+  return analysis;
 }
 
 function checkAnimations(
@@ -1200,14 +1225,12 @@ function checkAnimations(
 ): void {
   // Preflight delegate work (including possible diagnostics) before calling either analyzer.
   admitNativeAnimation(root, cells, report);
-  const animation = analyzeAnimationPage(diagram);
-  for (const severity of ["errors", "warnings", "observations"] as const) {
-    for (const message of animation[severity]) find(severity, message);
-  }
-  admitStoredMotion(model, ids, origins, report);
-  const motion = analyzeStoredMotion(model);
+  const animation = analyzeWithFindings(analyzeAnimationPage, diagram, report, find);
+  const rawMotion = readStoredMotion(model);
+  if (rawMotion === null) return;
+  admitStoredMotion(rawMotion, ids, origins, report);
+  const motion = analyzeWithFindings(analyzeStoredMotion, model, report, find);
   if (!motion) return;
-  for (const message of motion.errors) find("errors", message);
   if (motion.compiled) {
     find("observations", () =>
       `stored motion has ${motion.spec!.steps.length} step(s) lasting ${Math.round(motion.compiled!.sequenceMs)}ms; export it with drawio_animate`);

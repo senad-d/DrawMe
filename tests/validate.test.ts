@@ -3,6 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import * as motion from "../src/motion";
 import { MIN_OUTER_MARGIN, type ValidateResult, validateFile, validateXml } from "../src/validate";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -571,6 +572,30 @@ describe("validation budgets", () => {
   const nested = Array.from({ length: 45 }, (_, n) =>
     vertex(`nested${n}`, 0, 0).replace('parent="1"', `parent="${n === 0 ? "1" : `nested${n - 1}`}"`),
   ).join("");
+  it("admits ancestry for untargeted motion cells before starting stored analysis", () => {
+    const withoutMotion = doc(vertex("shallow", 200, 0) + nested);
+    const spec = xmlAttribute({ steps: [{ effect: "fadeIn", cells: ["shallow"] }] });
+    const xml = withoutMotion.replace('<mxCell id="0"/>', `<mxCell id="0" drawmeMotion="${spec}"/>`);
+    const analyze = vi.spyOn(motion, "analyzeStoredMotion");
+    try {
+      const stopped = validateWithLimits(xml, { maxWork: 700 });
+      expectIncomplete(stopped, "work");
+      expect.soft(stopped.errors.at(-1)).toMatch(/stored motion.*ancestry/);
+      expect.soft(analyze).not.toHaveBeenCalled();
+      analyze.mockClear();
+
+      expect.soft(validateXml(withoutMotion)).toMatchObject({ complete: true, errors: [] });
+      expect.soft(analyze).not.toHaveBeenCalled();
+
+      const admitted = validateXml(xml);
+      expect.soft(admitted).toMatchObject({ complete: true, errors: [] });
+      expect.soft(admitted.observations.join("\n")).toContain("stored motion has 1 step(s)");
+      expect(analyze).toHaveBeenCalledTimes(1);
+    } finally {
+      analyze.mockRestore();
+    }
+  });
+
   const routed = (id: string, y: number) => {
     const points = Array.from({ length: 36 }, (_, n) => `<mxPoint x="${100 + n * 10}" y="${y + 20}"/>`).join("");
     return vertex(`${id}start`, 0, y) + vertex(`${id}end`, 500, y) +
