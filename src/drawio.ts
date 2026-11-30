@@ -1,281 +1,56 @@
-/**
- * draw.io desktop CLI wrapper: binary resolution + export. Encodes the tricky
- * flag knowledge for focused previews vs final export, the vision width cap,
- * `-e` PNG IEND repair, page indexing, and headless-Linux handling so callers never
- * hand-build a draw.io command line.
- */
-import { spawn } from "node:child_process";
+/** Public draw.io facade and verified export publication boundary. */
+import { createHash } from "node:crypto";
 import {
   type BigIntStats, accessSync, chmodSync, chownSync, constants, existsSync, lstatSync, readlinkSync,
   realpathSync, renameSync, statSync, unlinkSync,
 } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, resolve, sep, win32 } from "node:path";
-import { platform, tmpdir } from "node:os";
-import { repairPng } from "./png";
-import { enhanceAnimatedSvg, type AnimatedSvgSummary } from "./animation";
-import { DEFAULT_FIT_MARGIN } from "./fitcanvas";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { basename, dirname, join, sep } from "node:path";
 import { DOMParser } from "@xmldom/xmldom";
-import { type DomEl, childrenByTag, firstByTag } from "./dom";
+import { enhanceAnimatedSvg, type AnimatedSvgSummary } from "./animation";
+import { readDiagramXml, sessionPath, withDiagramFiles } from "./diagram-files";
+import { type DomEl, childrenByTag, firstByTag, graphModel } from "./dom";
+import {
+  type ExportFormat, type ExportMode, type ExportOptions, type ExportPlan,
+  MAX_FINAL_RASTER_PIXELS, MAX_REVIEW_SIDE, planExport,
+} from "./export-plan";
 import { collectCellsWithIds, contentBounds } from "./geometry";
+import { inspectPng, repairPng } from "./png";
+import { INDEX_MIN, invokeRenderer, rendererUnavailable, resolveBinary, supportsPageIndex } from "./renderer";
+import { assertStandaloneImages } from "./svg-helpers";
 import { finishSvgFile } from "./svgexport";
 
-export type ExportFormat = "png" | "svg" | "pdf" | "jpg";
-export type ExportMode = "preview" | "final";
-
-export interface DrawioInfo {
-  available: boolean;
-  binary?: string;
-  version?: string;
-  major?: number;
-  /** Mermaid import and the `--layout` pass both need draw.io v30+. */
-  supportsMermaid?: boolean;
-  supportsLayout?: boolean;
-}
-
-export interface ExportOptions {
-  input: string;
-  format?: ExportFormat;
-  mode?: ExportMode;
-  output?: string;
-  scale?: number;
-  width?: number;
-  height?: number;
-  transparent?: boolean;
-  border?: number;
-  pageIndex?: number;
-  embed?: boolean;
-  /** Require and verify animation in a final SVG, compiling portable page sequences when present. */
-  animated?: boolean;
-  binary?: string;
-}
-
-export interface ExportPlan {
-  format: ExportFormat;
-  mode: ExportMode;
-  embed: boolean;
-  animated: boolean;
-  output: string;
-  /** Export flags ending with `-o <output>`. The input path is appended after these. */
-  args: string[];
-  input: string;
-  /** Flags that must go AFTER the input path on Linux (draw.io argument-parsing quirk). */
-  linuxExtra: string[];
-  /** SVG only: outer margin DrawMe adds after export (draw.io's own SVG border is uneven). */
-  svgMargin: number;
-}
-
-/** Candidate binary names and paths in resolution order. */
-const CANDIDATES = [
-  "drawio", // Homebrew cask, jgraph .deb/.rpm, Arch AUR
-  "draw.io", // older builds / custom symlinks
-  "/Applications/draw.io.app/Contents/MacOS/draw.io", // macOS .app bundle
-  String.raw`C:\Program Files\draw.io\draw.io.exe`, // Windows
-  String.raw`C:\Program Files (x86)\draw.io\draw.io.exe`,
-  "/mnt/c/Program Files/draw.io/draw.io.exe", // WSL2
-];
-
-/**
- * Run a command and collect its output. Off Windows the child leads its own process
- * group, so a timeout ends the whole tree (xvfb-run, Xvfb, Electron), not only the
- * direct child: SIGTERM first so xvfb-run can clean up, SIGKILL after a grace period.
- */
-export function run(bin: string, args: string[], timeout = 120_000): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const group = platform() !== "win32";
-    const child = spawn(bin, args, { detached: group, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    let killTimer: NodeJS.Timeout | undefined;
-    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
-    child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
-    const timer = setTimeout(() => {
-      timedOut = true;
-      killTree(child.pid, group, "SIGTERM");
-      killTimer = setTimeout(() => killTree(child.pid, group, "SIGKILL"), 5_000);
-    }, timeout);
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      reject(Object.assign(err, { stderr }));
-    });
-    child.on("close", (code, signal) => {
-      clearTimeout(timer);
-      if (timedOut) {
-        // Reap anything in the group that ignored SIGTERM.
-        clearTimeout(killTimer);
-        killTree(child.pid, group, "SIGKILL");
-      }
-      if (code === 0 && !timedOut) {
-        resolve({ stdout, stderr });
-        return;
-      }
-      const exitReason = signal ?? `code ${code}`;
-      const why = timedOut ? `timed out after ${timeout / 1000}s` : `exited with ${exitReason}`;
-      reject(Object.assign(new Error(`${bin} ${why}`), { code, signal, stderr }));
-    });
-  });
-}
-
-function killTree(pid: number | undefined, group: boolean, signal: NodeJS.Signals): void {
-  if (pid === undefined) return;
-  try {
-    process.kill(group ? -pid : pid, signal);
-  } catch {
-    // already gone
-  }
-}
-
-function parseMajor(version: string): number {
-  const m = /(\d+)/.exec(version);
-  return m ? Number.parseInt(m[1], 10) : 0;
-}
-
-/**
- * Resolve the draw.io CLI. A trusted code override or an absolute path configured
- * in Pi's launch environment takes priority over the standard candidates. Never
- * pass a tool argument as the override. Paths are checked before probing with `--version`.
- */
-export async function resolveBinary(trustedOverride?: string): Promise<DrawioInfo> {
-  const configured = process.env.DRAWME_DRAWIO_BINARY;
-  const preferred = trustedOverride || (configured && isAbsolute(configured) ? configured : undefined);
-  const candidates = preferred ? [preferred, ...CANDIDATES] : CANDIDATES;
-  const tried = new Set<string>();
-  for (const bin of candidates) {
-    if (tried.has(bin)) continue;
-    tried.add(bin);
-    const looksLikePath = bin.includes("/") || bin.includes("\\");
-    if (looksLikePath && !existsSync(bin)) continue;
-    try {
-      const { stdout } = await run(bin, ["--version"], 15_000);
-      const version = stdout.trim().split(/\r?\n/)[0] ?? "";
-      if (version) {
-        const major = parseMajor(version);
-        return { available: true, binary: bin, version, major, supportsMermaid: major >= 30, supportsLayout: major >= 30 };
-      }
-    } catch {
-      // not this one — try the next candidate
-    }
-  }
-  return { available: false };
-}
-
-/** Derive a default output path next to the input, using the `.drawio.png` convention when embedding. */
-export function deriveOutput(input: string, format: ExportFormat, embed: boolean, mode: ExportMode = "final"): string {
-  const dir = dirname(input);
-  const ext = extname(input);
-  const base = ext ? basename(input).slice(0, -ext.length) : basename(input);
-  if (mode === "preview") return join(dir, `${base}.preview.${format}`);
-  if (format === "png" && embed) return join(dir, `${base}.drawio.png`);
-  return join(dir, `${base}.${format}`);
-}
-
-/**
- * Build the full export plan (no side effects) so the argument logic is unit-testable.
- *
- * Export planning rules:
- * - preview → never `-e`, width-capped at 2000px (Claude vision rejects >2576px)
- * - final   → `-e` for png/svg/pdf (jpg can't embed), raster scale 2, lowered so the
- *   raster stays within MAX_FINAL_RASTER_PIXELS (larger rasters fail with UnknownVizError)
- * - animated → final SVG only; defaults the format to SVG and verifies motion after export
- * - `--width` and `-s` are never combined; an explicit width/height wins
- * - `-t` (transparent) is PNG-only; `--page-index` is 1-based
- * - the outer margin defaults to the canvas-fit margin in diagram units. draw.io
- *   applies `-b` unevenly with `-s` (left/top get border × scale) and with SVG
- *   (the canvas grows by 3 × border), so a scaled raster is sized with `--width`
- *   from `contentWidth`, and SVG is exported borderless and padded afterwards.
- */
-export function planExport(
-  opts: ExportOptions,
-  plat: string = platform(),
-  isRoot = false,
-  contentWidth?: number,
-  contentHeight?: number,
-): ExportPlan {
-  const animated = opts.animated ?? false;
-  const format = opts.format ?? (animated ? "svg" : "png");
-  const mode = opts.mode ?? "final";
-  if (animated && format !== "svg") throw new Error("animated export requires format='svg'");
-  if (animated && mode !== "final") throw new Error("animated export requires mode='final'; use a PNG preview for review");
-  const embed = mode === "final" && (opts.embed ?? format !== "jpg");
-  const output = opts.output ?? deriveOutput(opts.input, format, embed, mode);
-  const raster = format === "png" || format === "jpg";
-
-  const margin = opts.border ?? DEFAULT_FIT_MARGIN;
-  const args: string[] = ["-x", "-f", format];
-  if (embed) args.push("-e");
-  const border = planExportSize(opts, mode, raster, margin, args, contentWidth, contentHeight);
-  // draw.io crops exports to the content, so the border is the image's only outer margin.
-  args.push("-b", String(format === "svg" ? 0 : border));
-  if (opts.transparent && format === "png") args.push("-t");
-  if (opts.pageIndex != null) args.push("--page-index", String(opts.pageIndex));
-  args.push("-o", output);
-
-  // On Linux these must trail the input filename, or draw.io treats them as the input.
-  const linuxExtra: string[] = [];
-  if (plat === "linux") {
-    linuxExtra.push("--disable-gpu");
-    if (isRoot) linuxExtra.push("--no-sandbox");
-  }
-  return { format, mode, embed, animated, output, args, input: opts.input, linuxExtra, svgMargin: format === "svg" ? margin : 0 };
-}
-
-/** Pixel budget for a final raster; draw.io fails with UnknownVizError on much larger images. */
-export const MAX_FINAL_RASTER_PIXELS = 6_000_000;
-
-/** The requested scale, lowered so the bordered raster stays within MAX_FINAL_RASTER_PIXELS. */
-export function cappedScale(scale: number, margin: number, contentWidth?: number, contentHeight?: number): number {
-  if (!contentWidth || !contentHeight || contentWidth <= 0 || contentHeight <= 0) return scale;
-  const area = (contentWidth + 2 * margin) * (contentHeight + 2 * margin);
-  const max = Math.floor(Math.sqrt(MAX_FINAL_RASTER_PIXELS / area) * 100) / 100;
-  return Math.min(scale, max);
-}
-
-function planExportSize(
-  opts: ExportOptions, mode: ExportMode, raster: boolean, margin: number, args: string[],
-  contentWidth?: number, contentHeight?: number,
-): number {
-  if (opts.width != null) args.push("--width", String(opts.width));
-  else if (opts.height != null) args.push("--height", String(opts.height));
-  else if (raster) {
-    if (mode === "preview") args.push("--width", "2000");
-    else {
-      const scale = cappedScale(opts.scale ?? 2, margin, contentWidth, contentHeight);
-      if (contentWidth !== undefined && contentWidth > 0 && scale !== 1) {
-        // With --width the border is in output pixels and applied evenly.
-        const border = Math.round(margin * scale);
-        args.push("--width", String(Math.round(contentWidth * scale + 2 * border)));
-        return border;
-      }
-      args.push("-s", String(scale));
-    }
-  }
-  return margin;
-}
+export * from "./editable-import";
+export * from "./export-plan";
+export * from "./renderer";
 
 export interface ExportResult {
   output: string;
   format: ExportFormat;
   mode: ExportMode;
   embed: boolean;
-  /** True only when animated SVG export was explicitly requested and verified. */
+  /** True only when native animated SVG export was explicitly requested and verified. */
   animated: boolean;
   animation?: AnimatedSvgSummary;
   binary: string;
   version?: string;
   /** True if the truncated `-e` PNG IEND chunk was repaired after export. */
   repaired: boolean;
-  /**
-   * True when this preview replaced an earlier tracked preview for the same
-   * source — including a re-export over the same output path, where nothing is
-   * removed from disk. Always false for final exports.
-   */
+  /** Exact verified bytes of an unembedded PNG, whether or not it is a preview. */
+  artifactSha256?: string;
+  /** True when a preview replaced an earlier tracked preview of the same source. */
   replacedPreview: boolean;
   /** Superseded preview artifacts removed after this successful preview or final export. */
   removedPreviews: string[];
   /** Best-effort preview cleanup failures; the export itself still succeeded. */
   previewCleanupWarnings: string[];
   command: string;
+}
+
+export interface PreparedExport {
+  readonly publicationDestination: string;
+  commit(): ExportResult;
+  dispose(): Promise<void>;
 }
 
 interface TrackedPreview {
@@ -287,16 +62,6 @@ interface TrackedPreview {
 
 /** Preview ownership snapshots, grouped by canonical source and destination. */
 const previewOutputs = new Map<string, Map<string, TrackedPreview>>();
-/** Serialize exports per source so concurrent preview calls cannot leave multiple latest artifacts. */
-const exportQueues = new Map<string, Promise<void>>();
-
-function sourceKey(input: string): string {
-  try {
-    return realpathSync.native(input);
-  } catch {
-    return resolve(input);
-  }
-}
 
 interface PreviewCleanup {
   removed: string[];
@@ -348,110 +113,32 @@ function retirePreviews(key: string, destination: string, latest: TrackedPreview
   return { removed, warnings, replaced: latest !== undefined && replaced };
 }
 
-async function withSourceExportQueue<T>(input: string, action: (key: string) => Promise<T>): Promise<T> {
-  const key = sourceKey(input);
-  const previous = exportQueues.get(key) ?? Promise.resolve();
-  let release = (): void => {};
-  const current = new Promise<void>((resolveCurrent) => {
-    release = resolveCurrent;
-  });
-  const tail = previous.then(() => current);
-  exportQueues.set(key, tail);
-
-  await previous;
-  try {
-    return await action(key);
-  } finally {
-    release();
-    if (exportQueues.get(key) === tail) exportQueues.delete(key);
-  }
+function diagramPages(xml: string): DomEl[] {
+  const root = new DOMParser({ onError(level) {
+    if (level !== "warning") throw new Error("invalid diagram XML");
+  } }).parseFromString(xml, "text/xml").documentElement as unknown as DomEl | null;
+  if (!root) return [];
+  return root.tagName === "mxGraphModel" || root.tagName === "diagram" ? [root] : childrenByTag(root, "diagram");
 }
 
-/** Size of the visible content of a page in diagram units, or undefined when it cannot be measured. */
+function measurePage(page: DomEl | undefined): { width: number; height: number } | undefined {
+  const model = page && graphModel(page);
+  if (!model) return undefined;
+  const { cells, ids } = collectCellsWithIds(firstByTag(model, "root"));
+  const bounds = contentBounds(cells, ids);
+  return bounds ? { width: bounds.maxX - bounds.minX, height: bounds.maxY - bounds.minY } : undefined;
+}
+
+/** Size of visible page content, or undefined for a missing or unmeasurable page. */
 export async function pageContentSize(input: string, pageIndex: number): Promise<{ width: number; height: number } | undefined> {
-  try {
-    const root = new DOMParser().parseFromString(await readFile(input, "utf8"), "text/xml").documentElement as unknown as DomEl | null;
-    if (!root) return undefined;
-    const pages = childrenByTag(root, "diagram");
-    const page = pages.length > 0 ? pages[pageIndex - 1] : root;
-    const model = page && (page.tagName === "mxGraphModel" ? page : firstByTag(page, "mxGraphModel"));
-    if (!model) return undefined;
-    const { cells, ids } = collectCellsWithIds(firstByTag(model, "root"));
-    const bounds = contentBounds(cells, ids);
-    return bounds ? { width: bounds.maxX - bounds.minX, height: bounds.maxY - bounds.minY } : undefined;
-  } catch {
-    return undefined;
-  }
+  return measurePage(diagramPages(await readDiagramXml(input))[pageIndex - 1]);
 }
 
-function isRootUser(): boolean {
-  const getuid = (process as NodeJS.Process & { getuid?: () => number }).getuid;
-  return typeof getuid === "function" && getuid() === 0;
-}
-
-/**
- * Xvfb screen for an export: draw.io fails (UnknownVizError, then hangs) when the
- * requested raster is wider than the virtual screen. The height is unknown when only
- * a width is requested, so the larger requested side sizes both, plus a margin,
- * floored at 1280x1024 and capped at 8192.
- */
-export function xvfbScreen(args: string[]): string {
-  const want = Math.max(flagNumber(args, "--width"), flagNumber(args, "--height"));
-  const side = want > 0 ? Math.min(8192, want + 256) : 0;
-  return `${Math.max(1280, side)}x${Math.max(1024, side)}x24`;
-}
-
-function flagNumber(args: string[], flag: string): number {
-  const i = args.indexOf(flag);
-  return i >= 0 ? Number(args[i + 1]) || 0 : 0;
-}
-
-/** Run the export, wrapping in `xvfb-run` on headless Linux and falling back to a direct call if it's absent. */
-async function invoke(binary: string, fullArgs: string[]): Promise<string> {
-  if (platform() === "linux" && !process.env.DISPLAY) {
-    const screen = `-screen 0 ${xvfbScreen(fullArgs)}`;
-    try {
-      await run("xvfb-run", ["-a", `--server-args=${screen}`, binary, ...fullArgs]);
-      return `xvfb-run -a --server-args="${screen}" ${binary} ${fullArgs.join(" ")}`;
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
-      // xvfb-run not installed — fall through to a direct call
-    }
-  }
-  await run(binary, fullArgs);
-  return `${binary} ${fullArgs.join(" ")}`;
-}
-
-/**
- * Export a `.drawio` file to PNG/SVG/PDF/JPG. Resolves the binary, runs the CLI,
- * and verifies the staged artifact before replacing the destination. An internal
- * SVG finalizer can do further processing and verification before publication.
- */
-export async function exportDiagram(
-  opts: ExportOptions,
-  finishStagedSvg?: (path: string) => Promise<void>,
-): Promise<ExportResult> {
-  if (!existsSync(opts.input)) throw new Error(`input file not found: ${opts.input}`);
-  return withSourceExportQueue(opts.input, (key) => exportDiagramQueued(opts, key, finishStagedSvg));
-}
-
-async function invokeExport(binary: string, args: string[]): Promise<string> {
-  try {
-    return await invoke(binary, args);
-  } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    const stderr = (e as { stderr?: string }).stderr?.trim();
-    const detail = stderr ? `${message}\n${stderr}` : message;
-    throw new Error(`draw.io export failed: ${detail}`, { cause: e });
-  }
-}
-
-function rejectSourceAlias(input: string, output: string): void {
+/** Internal alias guard also used for a storyboard generated from a diagram. */
+export function rejectSourceAlias(input: string, output: string): void {
   const source = statSync(input, { bigint: true });
   const destination = statSync(output, { bigint: true, throwIfNoEntry: false });
-  if (destination && sameFile(source, destination)) {
-    throw new Error(`output aliases the input file: ${output}`);
-  }
+  if (destination && sameFile(source, destination)) throw new Error(`output aliases the input file: ${output}`);
 }
 
 function publicationPath(output: string): string {
@@ -464,16 +151,20 @@ function publicationPath(output: string): string {
     if (!fileAt(entry)?.isSymbolicLink()) return entry;
     if (seen.has(entry)) throw new Error(`export destination has a symlink loop: ${output}`);
     seen.add(entry);
-    const target = readlinkSync(entry);
-    // The final target can be new. Don't collapse '..' across a symlinked directory.
-    path = isAbsolute(target) ? target : `${parent}${sep}${target}`;
+    path = sessionPath(parent, readlinkSync(entry));
   }
 }
 
-/** Renaming over a file must not bypass its write protection or broaden access to its contents. */
-function preserveFileAccess(destination: string, existing: BigIntStats, staged: string): void {
-  if (!existing.isFile()) throw new Error(`export destination is not a regular file: ${destination}`);
-  accessSync(destination, constants.W_OK);
+function checkDestination(destination: string): BigIntStats | undefined {
+  const existing = fileAt(destination);
+  if (existing && !existing.isFile()) throw new Error(`export destination is not a regular file: ${destination}`);
+  accessSync(dirname(destination), constants.W_OK | constants.X_OK);
+  if (existing) accessSync(destination, constants.W_OK);
+  return existing;
+}
+
+/** Renaming over a file must not broaden access to its contents. */
+function preserveFileAccess(existing: BigIntStats, staged: string): void {
   const rendered = statSync(staged, { bigint: true });
   if (existing.uid !== rendered.uid || existing.gid !== rendered.gid) {
     chownSync(staged, Number(existing.uid), Number(existing.gid));
@@ -481,35 +172,69 @@ function preserveFileAccess(destination: string, existing: BigIntStats, staged: 
   chmodSync(staged, Number(existing.mode & 0o777n));
 }
 
-function publishExport(
-  plan: ExportPlan, key: string, destination: string, staged: string, implicitPreview: boolean,
-): PreviewCleanup {
+function checkPublication(
+  plan: ExportPlan, key: string, destination: string, implicitPreview: boolean,
+) {
   if (publicationPath(plan.output) !== destination) throw new Error(`export destination changed: ${plan.output}`);
   rejectSourceAlias(plan.input, destination);
-  const existing = fileAt(destination);
+  const existing = checkDestination(destination);
   const linked = fileAt(plan.output)?.isSymbolicLink() === true;
   const previous = plan.mode === "preview" ? previewOutputs.get(key)?.get(destination) : undefined;
   const replaced = previous !== undefined && stillOwned(existing, previous);
   if (implicitPreview && (linked || (existing && !(replaced && previous?.removable)))) {
     throw new Error(`preview destination is already in use: ${plan.output}; choose an explicit output`);
   }
-  if (existing) preserveFileAccess(destination, existing, staged);
-  const stagedFile = plan.mode === "preview" ? fileAt(staged) : undefined;
-  // The private staging directory is on the same filesystem. Each export installs a new inode.
-  renameSync(staged, destination);
-  const published = stagedFile && fileAt(destination);
-  const latest = published && sameFile(published, stagedFile)
-    ? { displayPath: plan.output, removable: !linked, file: published }
-    : undefined;
-  const cleanup = retirePreviews(key, destination, latest);
-  return { ...cleanup, replaced: replaced || cleanup.replaced };
+  return { existing, linked, replaced };
 }
 
-async function verifyRenderedFile(plan: ExportPlan, staged: string): Promise<boolean> {
+function requireRenderedFile(plan: ExportPlan, staged: string): BigIntStats {
   const file = fileAt(staged);
   if (!file) throw new Error(`draw.io reported no error but the output was not created: ${plan.output}`);
   if (!file.isFile()) throw new Error(`draw.io output is not a regular file: ${plan.output}`);
-  if (plan.format === "png") return repairPng(staged, plan.embed);
+  return file;
+}
+
+interface RasterSize { width: number; height: number }
+
+/** Read the SOF dimensions, skipping length-prefixed JPEG marker segments, not searching compressed data. */
+function jpegSize(data: Buffer): RasterSize | undefined {
+  if (data.length < 4 || data.readUInt16BE(0) !== 0xffd8 || data.readUInt16BE(data.length - 2) !== 0xffd9) return;
+  let offset = 2;
+  let size: RasterSize | undefined;
+  while (offset + 3 < data.length && data[offset++] === 0xff) {
+    while (data[offset] === 0xff) offset++;
+    const marker = data[offset++];
+    if (offset + 2 > data.length || marker === 0 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) return;
+    const length = data.readUInt16BE(offset);
+    if (length < 2 || offset + length > data.length - 2) return;
+    if (marker === 0xda) return length >= 6 && offset + length < data.length - 2 ? size : undefined;
+    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (size || length < 11 || length !== 8 + 3 * data[offset + 7]) return;
+      const height = data.readUInt16BE(offset + 3);
+      const width = data.readUInt16BE(offset + 5);
+      if (!width || !height) return;
+      size = { width, height };
+    }
+    offset += length;
+  }
+}
+
+function exceedsReview(plan: ExportPlan, size: RasterSize): boolean {
+  return plan.mode === "preview" && Math.max(size.width, size.height) > MAX_REVIEW_SIDE;
+}
+
+async function verifyRenderedFile(plan: ExportPlan, staged: string): Promise<{
+  repaired: boolean; artifactSha256?: string; oversized?: RasterSize;
+}> {
+  requireRenderedFile(plan, staged);
+  if (plan.format === "png") {
+    if (plan.embed) return { repaired: await repairPng(staged, true) };
+    const data = await readFile(staged);
+    const png = inspectPng(data);
+    if (png.editable) throw new Error("draw.io returned editable metadata in an unembedded PNG");
+    if (exceedsReview(plan, png)) return { repaired: false, oversized: png };
+    return { repaired: false, artifactSha256: createHash("sha256").update(data).digest("hex") };
+  }
   if (plan.format === "svg") {
     try {
       await finishSvgFile(staged, plan.svgMargin);
@@ -518,209 +243,166 @@ async function verifyRenderedFile(plan: ExportPlan, staged: string): Promise<boo
     }
   } else {
     const data = await readFile(staged);
-    const complete = plan.format === "pdf"
-      ? data.subarray(0, 5).toString("ascii") === "%PDF-" && data.subarray(-32).toString("ascii").trimEnd().endsWith("%%EOF")
-      : data.length > 4 && data.readUInt16BE(0) === 0xffd8 && data.readUInt16BE(data.length - 2) === 0xffd9;
-    if (!complete) throw new Error(`draw.io output is not a complete ${plan.format.toUpperCase()}: ${plan.output}`);
+    if (plan.format === "jpg") {
+      const size = jpegSize(data);
+      if (!size) throw new Error(`draw.io output is not a complete JPG: ${plan.output}`);
+      if (size.width * size.height > MAX_FINAL_RASTER_PIXELS) {
+        throw new Error(`draw.io output exceeds the ${MAX_FINAL_RASTER_PIXELS}-pixel JPG limit`);
+      }
+      if (exceedsReview(plan, size)) return { repaired: false, oversized: size };
+    } else if (data.subarray(0, 5).toString("ascii") !== "%PDF-" || !data.subarray(-32).toString("ascii").trimEnd().endsWith("%%EOF")) {
+      throw new Error(`draw.io output is not a complete PDF: ${plan.output}`);
+    }
   }
-  return false;
+  return { repaired: false };
 }
 
-async function exportDiagramQueued(
-  opts: ExportOptions,
-  key: string,
-  finishStagedSvg?: (path: string) => Promise<void>,
-): Promise<ExportResult> {
-  const content = await pageContentSize(opts.input, opts.pageIndex ?? 1);
-  const plan = planExport(opts, platform(), isRootUser(), content?.width, content?.height);
-  rejectSourceAlias(plan.input, plan.output);
+async function invokeExport(binary: string, args: string[], signal: AbortSignal | undefined): Promise<string> {
+  try {
+    return await invokeRenderer(binary, args, signal);
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    // Runtime supplies only a safe launch/exit/timeout error; child exceptions and output are not its cause.
+    throw new Error(`draw.io export failed: ${(error as Error).message}`, { cause: error });
+  }
+}
+
+async function renderVerified(plan: ExportPlan, staged: string, input: string, binary: string, signal?: AbortSignal) {
+  // draw.io selects the encoder from the staged suffix even when -f is given.
+  const args = [...plan.args.slice(0, -1), staged, input, ...plan.linuxExtra];
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    const command = await invokeExport(binary, args, signal);
+    signal?.throwIfAborted();
+    const { oversized, ...verified } = await verifyRenderedFile(plan, staged);
+    if (!oversized) return { ...verified, command };
+    // Correct for the actual aspect of unmeasurable content (e.g. compressed pages).
+    // An uncooperative renderer gets at most one retry, and must create fresh output.
+    const axis = args.findIndex((arg) => arg === "--width" || arg === "--height");
+    const border = Number(args[args.indexOf("-b") + 1]);
+    const requested = Number(args[axis + 1]);
+    const smaller = Math.floor(requested * (MAX_REVIEW_SIDE - 2) / Math.max(oversized.width, oversized.height));
+    if (attempt || axis < 0 || smaller <= 2 * border || smaller >= requested) {
+      throw new Error(`draw.io preview exceeds the ${MAX_REVIEW_SIDE}px review side limit`);
+    }
+    args[axis + 1] = String(smaller);
+    unlinkSync(staged);
+  }
+}
+
+async function finalizeAnimatedSvg(
+  plan: ExportPlan, input: string, staged: string, pageIndex: number | undefined, finishStagedSvg?: (path: string) => Promise<void>,
+): Promise<AnimatedSvgSummary | undefined> {
+  if (plan.format !== "svg" || !(plan.animated || finishStagedSvg)) return;
+  try {
+    const animation = plan.animated ? await enhanceAnimatedSvg(input, staged, pageIndex) : undefined;
+    await finishStagedSvg?.(staged);
+    requireRenderedFile(plan, staged);
+    assertStandaloneImages(await readFile(staged, "utf8"));
+    return animation;
+  } catch (error) {
+    throw new Error(`animated SVG verification failed: ${(error as Error).message}`, { cause: error });
+  }
+}
+
+/** Render and verify privately. Callers must already hold the needed diagram reservations. */
+export async function prepareExport(
+  opts: ExportOptions, renderInput: string, finishStagedSvg?: (path: string) => Promise<void>,
+): Promise<PreparedExport> {
+  const { signal } = opts;
+  signal?.throwIfAborted();
+  const cwd = process.cwd();
+  const source = sessionPath(cwd, opts.input);
+  const renderPath = sessionPath(cwd, renderInput);
+  const explicit = opts.output === undefined ? undefined : sessionPath(cwd, opts.output);
+  if (explicit !== undefined) {
+    // Preserve alias rejection even if the request also has a conflicting suffix.
+    rejectSourceAlias(source, explicit);
+    checkDestination(publicationPath(explicit));
+  }
+  if (opts.pageIndex !== undefined && (!Number.isSafeInteger(opts.pageIndex) || opts.pageIndex <= 0)) {
+    throw new Error("pageIndex must be a positive integer");
+  }
+  const pages = diagramPages(await readDiagramXml(renderPath));
+  if (opts.pageIndex !== undefined && opts.pageIndex > pages.length) {
+    throw new Error(`pageIndex ${opts.pageIndex} is out of range (${pages.length} pages)`);
+  }
+  const content = measurePage(pages[(opts.pageIndex ?? 1) - 1]);
+  // Keep the caller's spelling in receipts; only filesystem/CLI operands are anchored.
+  const plan = planExport(opts, undefined, false, content?.width, content?.height);
+  const output = plan.output;
+  plan.input = source;
+  plan.output = sessionPath(cwd, output);
   const destination = publicationPath(plan.output);
+  const key = realpathSync.native(source);
+  const implicitPreview = plan.mode === "preview" && explicit === undefined;
+  checkPublication(plan, key, destination, implicitPreview);
 
-  const info = await resolveBinary(opts.binary);
-  if (!info.available || !info.binary) {
-    throw new Error(
-      "draw.io CLI not found. Install draw.io desktop (macOS: `brew install --cask drawio`; " +
-        "others: https://github.com/jgraph/drawio-desktop/releases), or set DRAWME_DRAWIO_BINARY in Pi's launch environment.",
-    );
+  const info = await resolveBinary(opts.binary, signal);
+  const { binary } = info;
+  if (!info.available || !binary) throw new Error(rendererUnavailable(info));
+  if (opts.pageIndex !== undefined && !supportsPageIndex(info.version)) {
+    throw new Error(`explicit pageIndex requires draw.io ${INDEX_MIN} or later (found ${info.version ?? "unknown version"})`);
   }
 
+  signal?.throwIfAborted();
   const stageDir = await mkdtemp(join(dirname(destination), ".drawme-export-"));
+  const staged = join(stageDir, `artifact.${plan.format}`);
+  const dispose = () => rm(stageDir, { recursive: true, force: true });
   try {
-    // draw.io uses the suffix to select the encoder even when -f is given.
-    const staged = join(stageDir, `artifact.${plan.format}`);
-    const fullArgs = [...plan.args.slice(0, -1), staged, plan.input, ...plan.linuxExtra];
-    const command = await invokeExport(info.binary, fullArgs);
-    const repaired = await verifyRenderedFile(plan, staged);
-    let animation: AnimatedSvgSummary | undefined;
-    if (plan.format === "svg" && (plan.animated || finishStagedSvg)) {
-      try {
-        if (plan.animated) animation = await enhanceAnimatedSvg(plan.input, staged, opts.pageIndex ?? 1);
-        await finishStagedSvg?.(staged);
-      } catch (error) {
-        throw new Error(`animated SVG verification failed: ${(error as Error).message}`, { cause: error });
+    const verified = await renderVerified(plan, staged, renderPath, binary, signal);
+    const animation = await finalizeAnimatedSvg(plan, renderPath, staged, opts.pageIndex, finishStagedSvg);
+    const stagedFile = requireRenderedFile(plan, staged);
+    const check = () => {
+      signal?.throwIfAborted();
+      const currentStage = requireRenderedFile(plan, staged);
+      if (!sameFile(stagedFile, currentStage) || stagedFile.size !== currentStage.size || stagedFile.mtimeNs !== currentStage.mtimeNs) {
+        throw new Error(`verified draw.io output changed before publication: ${output}`);
       }
-    }
-    const cleanup = publishExport(plan, key, destination, staged, plan.mode === "preview" && opts.output === undefined);
-    return {
-      output: plan.output,
-      format: plan.format,
-      mode: plan.mode,
-      embed: plan.embed,
-      animated: plan.animated,
-      animation,
-      binary: info.binary,
-      version: info.version,
-      repaired,
-      replacedPreview: cleanup.replaced,
-      removedPreviews: cleanup.removed,
-      previewCleanupWarnings: cleanup.warnings,
-      command,
+      const current = checkPublication(plan, key, destination, implicitPreview);
+      if (current.existing) preserveFileAccess(current.existing, staged);
+      return current;
     };
-  } finally {
-    await rm(stageDir, { recursive: true, force: true });
+    check();
+    return {
+      get publicationDestination() {
+        // Paired callers can recheck both targets before touching either public file.
+        check();
+        return destination;
+      },
+      commit() {
+        const { linked, replaced } = check();
+        signal?.throwIfAborted();
+        renameSync(staged, destination);
+        const published = plan.mode === "preview" ? fileAt(destination) : undefined;
+        const latest = published && sameFile(published, stagedFile)
+          ? { displayPath: output, removable: !linked, file: published }
+          : undefined;
+        const cleanup = retirePreviews(key, destination, latest);
+        return {
+          ...verified, output, format: plan.format, mode: plan.mode, embed: plan.embed, animated: plan.animated,
+          animation, binary, version: info.version, replacedPreview: replaced || cleanup.replaced,
+          removedPreviews: cleanup.removed, previewCleanupWarnings: cleanup.warnings,
+        };
+      },
+      dispose,
+    };
+  } catch (error) {
+    await dispose();
+    throw error;
   }
 }
 
-// --- Mermaid → .drawio conversion + ELK auto-layout (both need draw.io v30+) ---
-
-/** Default `.drawio` output path derived from a source file. */
-function drawioOutputFor(src: string): string {
-  const dir = dirname(src);
-  const ext = extname(src);
-  const base = ext ? basename(src).slice(0, -ext.length) : basename(src);
-  return join(dir, `${base}.drawio`);
-}
-
-async function requireBinary(minMajor: number, feature: string, override?: string): Promise<DrawioInfo & { binary: string }> {
-  const info = await resolveBinary(override);
-  if (!info.available || !info.binary) {
-    throw new Error(
-      "draw.io CLI not found. Install draw.io desktop (macOS: `brew install --cask drawio`; " +
-        "others: https://github.com/jgraph/drawio-desktop/releases), or set DRAWME_DRAWIO_BINARY in Pi's launch environment.",
-    );
-  }
-  if ((info.major ?? 0) < minMajor) {
-    throw new Error(
-      `${feature} needs draw.io v${minMajor}+, but ${info.version} is installed. Upgrade with \`brew upgrade --cask drawio\`.`,
-    );
-  }
-  return info as DrawioInfo & { binary: string };
-}
-
-/** Args for a Mermaid → .drawio conversion (pure, for testing). */
-export function mermaidArgs(mmdPath: string, output: string): string[] {
-  return ["-x", "-f", "xml", "-o", output, mmdPath];
-}
-
-export interface MermaidOptions {
-  /** Path to a `.mmd` file. */
-  input?: string;
-  /** Inline Mermaid text (written to a temp `.mmd`); used when `input` is omitted. */
-  mermaid?: string;
-  output?: string;
-  binary?: string;
-}
-export interface MermaidResult {
-  output: string;
-  binary: string;
-  version?: string;
-  command: string;
-}
-
-/**
- * Convert Mermaid text to a native `.drawio` (structure + automatic layout) via
- * the CLI. Requires draw.io v30+. Never applies `--layout` afterwards — the
- * conversion is already laid out.
- */
-export async function convertMermaid(opts: MermaidOptions): Promise<MermaidResult> {
-  const info = await requireBinary(30, "Mermaid conversion", opts.binary);
-
-  let mmdPath = opts.input;
-  let tempDir: string | undefined;
-  try {
-    if (!mmdPath) {
-      if (!opts.mermaid?.trim()) {
-        throw new Error("provide either `input` (a .mmd file path) or `mermaid` (inline Mermaid text)");
-      }
-      tempDir = await mkdtemp(join(tmpdir(), "drawme-mmd-"));
-      mmdPath = join(tempDir, "diagram.mmd");
-      await writeFile(mmdPath, opts.mermaid, "utf8");
-    } else if (!existsSync(mmdPath)) {
-      throw new Error(`input file not found: ${mmdPath}`);
-    }
-    const output = opts.output ?? (opts.input ? drawioOutputFor(opts.input) : join(process.cwd(), "diagram.drawio"));
-    const command = await invoke(info.binary, mermaidArgs(mmdPath, output));
-    if (!existsSync(output)) throw new Error(`conversion produced no output: ${output}`);
-    return { output, binary: info.binary, version: info.version, command };
-  } finally {
-    if (tempDir) await rm(tempDir, { recursive: true, force: true });
-  }
-}
-
-/** ELK layout presets the CLI accepts. Any other value opens a modal that hangs headless runs. */
-export const LAYOUT_PRESETS = ["verticalFlow", "horizontalFlow", "verticalTree", "horizontalTree", "radialTree", "organic"] as const;
-export type LayoutPreset = (typeof LAYOUT_PRESETS)[number];
-
-/** Args for an ELK `--layout` pass (pure, for testing). */
-export function layoutArgs(input: string, preset: LayoutPreset, output: string): string[] {
-  return ["-x", "-f", "xml", "--layout", preset, "-o", output, input];
-}
-
-export interface LayoutOptions {
-  input: string;
-  preset: LayoutPreset;
-  /** Defaults to a sibling `<name>.layout.drawio` (never overwrites the input unless you pass it explicitly). */
-  output?: string;
-  binary?: string;
-}
-export interface LayoutResult {
-  output: string;
-  preset: LayoutPreset;
-  binary: string;
-  version?: string;
-  command: string;
-}
-
-/**
- * Re-place nodes and route edges with an ELK layout preset via the CLI. Requires
- * draw.io v30+. The preset is validated against a strict allowlist first — an
- * unknown value would open a modal error dialog that hangs a headless run.
- */
-export async function applyLayout(opts: LayoutOptions): Promise<LayoutResult> {
-  if (!LAYOUT_PRESETS.includes(opts.preset)) {
-    throw new Error(`unknown layout preset '${opts.preset}'. Allowed: ${LAYOUT_PRESETS.join(", ")}`);
-  }
+/** Reserve the source once and commit matched, verified bytes before retiring previews. */
+export async function exportDiagram(opts: ExportOptions, finishStagedSvg?: (path: string) => Promise<void>): Promise<ExportResult> {
+  opts.signal?.throwIfAborted();
   if (!existsSync(opts.input)) throw new Error(`input file not found: ${opts.input}`);
-  const info = await requireBinary(30, "The --layout pass", opts.binary);
-  const output = opts.output ?? join(dirname(opts.input), `${basename(opts.input, extname(opts.input))}.layout.drawio`);
-  const command = await invoke(info.binary, layoutArgs(opts.input, opts.preset, output));
-  if (!existsSync(output)) throw new Error(`layout produced no output: ${output}`);
-  return { output, preset: opts.preset, binary: info.binary, version: info.version, command };
-}
-
-const DOCUMENT_EXTENSIONS = new Set([".drawio", ".png", ".svg", ".pdf", ".jpg", ".jpeg"]);
-
-/** Open an existing diagram or export in its OS default application. No version gate. */
-export async function openFile(path: string): Promise<{ opener: string }> {
-  if (!existsSync(path)) throw new Error(`file not found: ${path}`);
-  const document = realpathSync.native(path);
-  if (!statSync(document).isFile()) throw new Error(`not a regular file: ${path}`);
-  if (!DOCUMENT_EXTENSIONS.has(extname(document).toLowerCase())) {
-    throw new Error(`not a supported diagram or export: ${path}`);
-  }
-
-  const plat = platform();
-  if (plat === "darwin") {
-    await run("open", [document], 15_000);
-    return { opener: "open" };
-  }
-  if (plat === "win32") {
-    const root = process.env.SystemRoot;
-    if (!root || !win32.isAbsolute(root)) throw new Error("Windows SystemRoot is not configured");
-    // Call the system's file-association helper directly, not cmd.exe's start command.
-    await run(win32.join(root, "System32", "rundll32.exe"), ["shell32.dll,ShellExec_RunDLL", document], 15_000);
-    return { opener: "rundll32" };
-  }
-  await run("xdg-open", [document], 15_000);
-  return { opener: "xdg-open" };
+  return withDiagramFiles([opts.input], opts.signal, async () => {
+    const prepared = await prepareExport(opts, opts.input, finishStagedSvg);
+    try {
+      return prepared.commit();
+    } finally {
+      await prepared.dispose();
+    }
+  });
 }
