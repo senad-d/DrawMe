@@ -1,10 +1,10 @@
 # Mermaid authoring → native .drawio
 
-Use Mermaid when the diagram is a standard type with no custom styling requirements and the draw.io
-CLI is version 30 or newer. Mermaid keeps the input focused on structure while draw.io supplies the
-initial layout.
+Use Mermaid when the diagram is a standard type with no custom styling requirements and the CLI
+supports Mermaid conversion (draw.io 30.2.4 or newer). Mermaid keeps the input focused on structure
+while draw.io supplies the initial layout.
 
-Call `drawio_check` first, then convert with:
+Use the workflow's CLI status (or call `drawio_check` if it is not already known), then convert with:
 
 ```text
 drawio_from_mermaid({
@@ -13,7 +13,7 @@ drawio_from_mermaid({
 })
 ```
 
-On draw.io 29 or older, skip Mermaid conversion and author uncompressed `.drawio` XML instead.
+Provide exactly one nonblank source: inline `mermaid` or an `input` `.mmd` file. If conversion isn't supported, author uncompressed `.drawio` XML instead.
 
 ## When to prefer each authoring mode
 
@@ -21,7 +21,7 @@ On draw.io 29 or older, skip Mermaid conversion and author uncompressed `.drawio
 |---|---|---|
 | **Mermaid → `drawio_from_mermaid`** | Flowchart, sequence, class, state, ER, gantt, mind map, timeline, journey, and similar standard diagrams | Concise structure and automatic initial layout |
 | **Uncompressed XML** | Official vendor icons, exact UML/BPMN notation, custom styling, swimlanes, containers, precise routing, or multi-page output | Full control over draw.io cells, styles, geometry, and pages |
-| **XML → `drawio_layout`** | Large or graph-heavy hand-authored diagrams | Repositions nodes and routes edges with an allowlisted ELK preset |
+| **XML → `drawio_layout`** | Large or graph-heavy hand-authored diagrams when the CLI supports layout | Repositions nodes and routes edges with an allowlisted ELK preset |
 
 If the user requests Mermaid source rather than a `.drawio` deliverable, do not convert it unless they
 also ask for a draw.io file.
@@ -40,12 +40,13 @@ also ask for a draw.io file.
 - Match label language to the user's language.
 - Never apply `drawio_layout` to a Mermaid-converted file; conversion already lays it out.
 
-After conversion, treat the `.drawio` as the source of truth. Validate it, export a preview, inspect the
-result, and then create the requested final exports.
+After conversion, treat the `.drawio` as the source of truth. Fit the finite canvas with
+`drawio_fit_canvas`, validate again, review a preview, then create the requested final exports.
 
 ## ELK layout for XML-authored diagrams
 
-For rough XML geometry on draw.io 30 or newer, use `drawio_layout` with one of these presets:
+For rough XML geometry, use `drawio_layout` only when the CLI reports `--layout` support
+(draw.io 30.2.4 or newer), with one of these presets:
 
 | Preset | Layout |
 |---|---|
