@@ -256,6 +256,24 @@ describe("registered commands", () => {
     expect(message).toContain("allow at most 8 correction retries");
   });
 
+  it("only directs indexed preview and final exports when the renderer supports page selection", async () => {
+    const { handler } = wired.commands.get("drawme")!;
+    for (const version of ["30.2.4", "32.4.1"]) {
+      vi.mocked(resolveBinary).mockResolvedValueOnce({ available: true, binary, version, supportsMermaid: true, supportsLayout: true });
+      await handler("a two-page diagram", { cwd });
+    }
+    const [older, capable] = wired.sent.map((workflow) => workflow.split("\n"));
+    const step = (workflow: string[], n: number) => workflow.find((line) => line.startsWith(`${n}. **`));
+    expect(step(older, 1)).toContain("Mermaid import: supported; --layout: supported");
+    expect(step(older, 5)).toMatch(/omit `pageIndex`.*first page.*32\.4\.1/i);
+    expect(step(older, 9)).toMatch(/without `pageIndex`.*first page.*32\.4\.1/i);
+    expect(step(older, 9)).toContain("Do not substitute the first page for a requested later page");
+    expect(step(older, 5)).not.toContain("one preview per page with `pageIndex`");
+    expect(step(older, 9)).not.toContain("export each page with `pageIndex`");
+    expect(step(capable, 5)).toContain("one preview per page with `pageIndex`");
+    expect(step(capable, 9)).toContain("export each page with `pageIndex` and a distinct `output`");
+  });
+
   it("reports separately detected capabilities and actionable absence in the check command", async () => {
     const notify = vi.fn();
     const ctx = { cwd, ui: { notify } };
