@@ -5,8 +5,10 @@
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
-import { type DomEl, attr, childrenByTag, elemChildren, firstByTag } from "./dom";
+import { readDiagramXml } from "./diagram-files";
+import { type DomEl, attr, childrenByTag, elemChildren, firstByTag, graphModel } from "./dom";
 import { collectCells } from "./geometry";
+import { cssString, walkElements } from "./svg-helpers";
 
 const PORTABLE_ACTIONS = new Set(["opacity", "show", "hide", "toggle", "fadeIn", "fadeOut", "fadeTo"]);
 const DRAWIO_ONLY_ACTIONS = new Set([
@@ -66,7 +68,7 @@ interface OpacityPoint {
 interface CompiledTimeline {
   css: string;
   durationMs: number;
-  animatedCellIds: string[];
+  requiredCellIds: string[];
 }
 
 function isObject(value: unknown): value is JsonObject {
@@ -84,22 +86,6 @@ function styleMap(style: string | null): Map<string, string> {
 
 function finiteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-/** Quote an arbitrary draw.io cell id as a CSS attribute-selector string. */
-function cssString(value: string): string {
-  let escaped = '"';
-  for (const char of value) {
-    const code = char.codePointAt(0)!;
-    if (char === '"' || char === "\\") escaped += `\\${char}`;
-    else if (code <= 0x1f || code === 0x7f) escaped += `\\${code.toString(16)} `;
-    else escaped += char;
-  }
-  return `${escaped}"`;
-}
-
-function pageModel(diagram: DomEl): DomEl | null {
-  return firstByTag(diagram, "mxGraphModel");
 }
 
 function animationAttribute(model: DomEl): string | null {
@@ -334,7 +320,7 @@ export function analyzeAnimationPage(diagram: DomEl): PageAnimationAnalysis {
   const errors: string[] = [];
   const warnings: string[] = [];
   const observations: string[] = [];
-  const model = pageModel(diagram);
+  const model = graphModel(diagram);
   if (!model) {
     errors.push("compressed or missing page model cannot be inspected for animation");
     return {
@@ -382,7 +368,7 @@ export function analyzeAnimationPage(diagram: DomEl): PageAnimationAnalysis {
   };
 }
 
-export function analyzeDrawioAnimation(xml: string, pageIndex = 1): PageAnimationAnalysis {
+function selectAnimationPage(xml: string, pageIndex: number): DomEl {
   if (!Number.isInteger(pageIndex) || pageIndex < 1) throw new Error("pageIndex must be a positive 1-based integer");
   const doc = new DOMParser().parseFromString(xml, "text/xml");
   const root = doc.documentElement as unknown as DomEl | null;
@@ -391,7 +377,11 @@ export function analyzeDrawioAnimation(xml: string, pageIndex = 1): PageAnimatio
   const pages = pageList.length > 0 ? pageList : [root];
   const page = pages[pageIndex - 1];
   if (!page) throw new Error(`pageIndex ${pageIndex} is out of range (diagram has ${pages.length} page(s))`);
-  return analyzeAnimationPage(page);
+  return page;
+}
+
+export function analyzeDrawioAnimation(xml: string, pageIndex = 1): PageAnimationAnalysis {
+  return analyzeAnimationPage(selectAnimationPage(xml, pageIndex));
 }
 
 function actionDuration(action: string, value: unknown): number {
@@ -434,13 +424,10 @@ function compileOpacityTimeline(analysis: PageAnimationAnalysis): CompiledTimeli
   const sequence = analysis.sequence;
   if (!sequence?.enabled || sequence.steps.length === 0) return null;
 
-  const states = new Map<string, number>();
+  const authoredOpacity = new Map(analysis.animatableCellIds.map((id) => [id, baseOpacity(analysis.cells.get(id)!)]));
+  const states = new Map(authoredOpacity);
   const tracks = new Map<string, OpacityPoint[]>();
-  for (const id of analysis.animatableCellIds) {
-    const value = baseOpacity(analysis.cells.get(id)!);
-    states.set(id, value);
-    tracks.set(id, [{ time: 0, value }]);
-  }
+  for (const [id, value] of authoredOpacity) tracks.set(id, [{ time: 0, value }]);
 
   let time = 0;
   for (let index = 0; index < sequence.steps.length; ) {
@@ -451,10 +438,20 @@ function compileOpacityTimeline(analysis: PageAnimationAnalysis): CompiledTimeli
   }
 
   const durationMs = Math.max(1, time);
-  const animated = [...tracks.entries()].filter(([, points]) => {
-    const values = new Set(points.map((point) => point.value));
-    return values.size > 1;
-  });
+  const animated: [string, OpacityPoint[]][] = [];
+  const initialRules: string[] = [];
+  const requiredCellIds: string[] = [];
+  for (const [id, points] of tracks) {
+    const initial = points[0].value;
+    if (points.some((point) => point.value !== initial)) {
+      animated.push([id, points]);
+      requiredCellIds.push(id);
+    } else if (initial !== authoredOpacity.get(id)) {
+      initialRules.push(`  g[data-cell-id=${cssString(id)}] { opacity: ${initial} !important; }`);
+      // A group omitted by draw.io is already hidden, but cannot be shown.
+      if (initial > 0) requiredCellIds.push(id);
+    }
+  }
   if (animated.length === 0) throw new Error("page animation has no visible opacity change to compile");
 
   const reducedMotionRules: string[] = [];
@@ -466,7 +463,7 @@ function compileOpacityTimeline(analysis: PageAnimationAnalysis): CompiledTimeli
     const name = `drawme-opacity-${index + 1}`;
     const selector = `g[data-cell-id=${cssString(id)}]`;
     reducedMotionRules.push(
-      `  ${selector} { animation: none !important; opacity: ${baseOpacity(analysis.cells.get(id)!)} !important; }`,
+      `  ${selector} { animation: none !important; opacity: ${authoredOpacity.get(id)} !important; }`,
     );
     const keyframes = points
       .map((point) => `  ${((point.time / durationMs) * 100).toFixed(9)}% { opacity: ${point.value}; }`)
@@ -476,10 +473,13 @@ function compileOpacityTimeline(analysis: PageAnimationAnalysis): CompiledTimeli
       `${selector} { animation: ${name} ${durationMs}ms ease-in-out 0ms ${sequence.loop ? "infinite" : "1"} normal forwards; }`,
     );
   }
+  // Initial overrides last throughout playback, but leave the rendered static
+  // appearance untouched under reduced motion (including inline opacity).
+  if (initialRules.length > 0) rules.push(`@media not all and (prefers-reduced-motion: reduce) {\n${initialRules.join("\n")}\n}`);
   rules.push(
     `@media (prefers-reduced-motion: reduce) {\n${reducedMotionRules.join("\n")}\n  g[data-cell-id] * { animation: none !important; }\n}`,
   );
-  return { css: rules.join("\n"), durationMs, animatedCellIds: animated.map(([id]) => id) };
+  return { css: rules.join("\n"), durationMs, requiredCellIds };
 }
 
 function opacityEndpoints(action: string, params: JsonObject, current: number): [number, number] {
@@ -537,12 +537,6 @@ function compileOpacityBatch(
   return duration;
 }
 
-function walkElements(root: DomEl): DomEl[] {
-  const elements: DomEl[] = [root];
-  for (const child of elemChildren(root)) elements.push(...walkElements(child));
-  return elements;
-}
-
 function hasAnimatedPath(root: DomEl): boolean {
   return walkElements(root).some((element) => {
     if (element.tagName !== "path") return false;
@@ -564,7 +558,7 @@ export function verifyFlowGroups(ids: string[], groups: Map<string, DomEl>): voi
 
 function verifyTimelineGroups(timeline: CompiledTimeline | null, groups: Map<string, DomEl>): void {
   if (!timeline) return;
-  const missing = timeline.animatedCellIds.filter((id) => !groups.has(id));
+  const missing = timeline.requiredCellIds.filter((id) => !groups.has(id));
   if (missing.length > 0) {
     throw new Error(
       `SVG is missing page-animation cell group(s): ${missing.join(", ")}; do not use visible=0 for cells revealed by an animation`,
@@ -577,8 +571,8 @@ export async function enhanceAnimatedSvg(
   output: string,
   pageIndex = 1,
 ): Promise<AnimatedSvgSummary> {
-  const source = await readFile(input, "utf8");
-  const analysis = analyzeDrawioAnimation(source, pageIndex);
+  const page = selectAnimationPage(await readDiagramXml(input), pageIndex);
+  const analysis = analyzeAnimationPage(page);
   const blockers = [
     ...analysis.errors,
     ...(analysis.sequence?.enabled === false ? [] : analysis.warnings),
@@ -586,6 +580,13 @@ export async function enhanceAnimatedSvg(
   if (blockers.length > 0) throw new Error(blockers.join("; "));
   const activeSequence = analysis.sequence?.enabled === true && analysis.sequence.steps.length > 0;
   if (analysis.flowEdgeIds.length === 0 && !activeSequence) {
+    // Stored motion uses the native flow verifier, so defer access to its
+    // storage reader to the error path instead of creating a static cycle.
+    const { readStoredMotion } = await import("./motion");
+    const model = graphModel(page);
+    if (model && readStoredMotion(model)?.trim()) {
+      throw new Error("the selected page has stored DrawMe motion, not an enabled native sequence or flow; use drawio_animate with input and omit steps to reuse it");
+    }
     throw new Error("the selected page has no enabled page sequence or connector with flowAnimation=1");
   }
 
