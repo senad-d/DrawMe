@@ -79,9 +79,11 @@
     "@vitest/coverage-v8": "^5.0.0",
     "eslint": "^10.8.0",
     "globals": "^17.8.0",
+    "marked": "18.0.11",
     "typebox": "1.4.7",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.10.0",
-    "vitest": "^5.0.0"
+    "vitest": "^5.0.0",
+    "yaml": "2.9.0"
   }
 }
