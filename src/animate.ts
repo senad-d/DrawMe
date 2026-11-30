@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { accessSync, closeSync, constants, ftruncateSync, openSync, writeFileSync } from "node:fs";
 import { open, readFile, rm, writeFile } from "node:fs/promises";
-import { basename, extname, sep } from "node:path";
+import { basename, extname } from "node:path";
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
 import { analyzeDrawioAnimation } from "./animation";
 import { readDiagramXml, siblingPath, withDiagramFiles } from "./diagram-files";
@@ -112,8 +112,12 @@ function saveMotion(input: string, xml: string): void {
 function checkDistinctOutputs(svg: PreparedExport, board: PreparedExport, input: string): void {
   const svgEntry = svg.publicationDestination;
   const boardEntry = board.publicationDestination;
-  const match = sep === "\\" ? svgEntry.toLowerCase() === boardEntry.toLowerCase() : svgEntry === boardEntry;
-  if (match) throw new Error("animated SVG and storyboard resolve to the same output file; choose a different SVG output");
+  // Case sensitivity belongs to the target filesystem, not the OS. Refuse ambiguous
+  // spellings even for dangling links, without conflating distinct hard-link entries.
+  const entryKey = (entry: string) => entry.toLowerCase().toUpperCase().normalize();
+  if (entryKey(svgEntry) === entryKey(boardEntry)) {
+    throw new Error("animated SVG and storyboard resolve to the same output file or differ only by case; choose a different SVG output");
+  }
   rejectSourceAlias(input, boardEntry);
 }
 
