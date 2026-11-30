@@ -36,6 +36,11 @@ export function firstByTag(el: DomEl, tag: string): DomEl | null {
   return null;
 }
 
+/** Uncompressed graph, supplied as a bare model or as a page's direct child. */
+export function graphModel(pageOrModel: DomEl): DomEl | null {
+  return pageOrModel.tagName === "mxGraphModel" ? pageOrModel : firstByTag(pageOrModel, "mxGraphModel");
+}
+
 /** Attribute value, or null when absent (distinguishes absent from empty). */
 export function attr(el: DomEl, name: string): string | null {
   return el.hasAttribute(name) ? el.getAttribute(name) : null;
