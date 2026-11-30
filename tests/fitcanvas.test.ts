@@ -3,6 +3,7 @@ import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DOMParser } from "@xmldom/xmldom";
 import { fitCanvasFile } from "../src/fitcanvas";
 import { validateXml } from "../src/validate";
 
@@ -72,6 +73,66 @@ describe("fitCanvasFile", () => {
       expect(fitted).toContain('x="20" y="30" width="80"'); // child keeps container-relative coords
       expect(fitted).toContain('x="140" y="130" as="sourcePoint"');
       expect(fitted).toContain('x="290" y="130" as="targetPoint"');
+    }));
+
+  it("fits an edge-only page to the margins of both floating terminals", () =>
+    inTmp(async (dir) => {
+      const file = join(dir, "edge-only.drawio");
+      await writeFile(file, wrap(`<mxGraphModel page="1"><root>
+        <mxCell id="0"/><mxCell id="1" parent="0"/>
+        <mxCell id="edge" edge="1" parent="1"><mxGeometry relative="1" as="geometry">
+          <mxPoint x="-30" y="80" as="sourcePoint"/><mxPoint x="120" y="160" as="targetPoint"/>
+        </mxGeometry></mxCell>
+      </root></mxGraphModel>`));
+
+      const { pages: [{ status, reason }] } = await fitCanvasFile({ input: file, margin: 20 });
+      expect({ status, reason }).toEqual({ status: "fitted", reason: undefined });
+      const doc = new DOMParser().parseFromString(await readFile(file, "utf8"), "text/xml");
+      const model = doc.getElementsByTagName("mxGraphModel")[0];
+      const [source, target] = Array.from(doc.getElementsByTagName("mxPoint"));
+      expect([Number(source.getAttribute("x")), Number(source.getAttribute("y"))]).toEqual([20, 20]);
+      expect([
+        Number(model.getAttribute("pageWidth")) - Number(target.getAttribute("x")),
+        Number(model.getAttribute("pageHeight")) - Number(target.getAttribute("y")),
+      ]).toEqual([20, 20]);
+    }));
+
+  it("fits a nested floating terminal without counting the attached end's stale point or changing wrapper attributes", () =>
+    inTmp(async (dir) => {
+      const file = join(dir, "nested-edge.drawio");
+      await writeFile(file, wrap(`<mxGraphModel page="1"><root>
+        <mxCell id="0"/><mxCell id="1" parent="0"/>
+        <UserObject id="group" label="Group" value="Authored"><mxCell vertex="1" parent="1" style="group;">
+          <mxGeometry x="70" y="90" width="60" height="60" as="geometry"/>
+        </mxCell></UserObject>
+        <mxCell id="a" vertex="1" parent="group"><mxGeometry x="10" y="10" width="20" height="20" as="geometry"/></mxCell>
+        <mxCell id="edge" edge="1" parent="group" source="a"><mxGeometry relative="1" as="geometry">
+          <mxPoint x="-1000" y="-1000" as="sourcePoint"/><mxPoint x="180" y="-40" as="targetPoint"/>
+          <Array as="points"><mxPoint x="100" y="65"/></Array>
+        </mxGeometry></mxCell>
+      </root></mxGraphModel>`));
+
+      const margin = 20;
+      await fitCanvasFile({ input: file, margin });
+      const doc = new DOMParser().parseFromString(await readFile(file, "utf8"), "text/xml");
+      const model = doc.getElementsByTagName("mxGraphModel")[0];
+      const wrapper = doc.getElementsByTagName("UserObject")[0];
+      const inner = wrapper.getElementsByTagName("mxCell")[0];
+      for (const [key, value] of [["id", "group"], ["label", "Group"], ["value", "Authored"]]) {
+        expect(wrapper.getAttribute(key)).toBe(value);
+        expect(inner.hasAttribute(key)).toBe(false);
+      }
+      const group = inner.getElementsByTagName("mxGeometry")[0];
+      const target = Array.from(doc.getElementsByTagName("mxPoint")).find((p) => p.getAttribute("as") === "targetPoint")!;
+      const waypoint = doc.getElementsByTagName("Array")[0].getElementsByTagName("mxPoint")[0];
+      const groupX = Number(group.getAttribute("x"));
+      const groupY = Number(group.getAttribute("y"));
+      expect({
+        groupFromLeft: groupX,
+        targetFromTop: groupY + Number(target.getAttribute("y")),
+        targetFromRight: Number(model.getAttribute("pageWidth")) - groupX - Number(target.getAttribute("x")),
+        waypointFromBottom: Number(model.getAttribute("pageHeight")) - groupY - Number(waypoint.getAttribute("y")),
+      }).toEqual({ groupFromLeft: margin, targetFromTop: margin, targetFromRight: margin, waypointFromBottom: margin });
     }));
 
   it("honours pageScale when computing page dimensions", () =>
