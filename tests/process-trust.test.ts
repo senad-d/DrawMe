@@ -1,10 +1,11 @@
 import { ChildProcess, spawn } from "node:child_process";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { platform, tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openFile, resolveBinary } from "../src/drawio";
+import { openFile, resolveBinary } from "../src/renderer";
 import drawme from "../src/index";
 import { makeMockPi } from "./fixtures";
 
@@ -27,8 +28,10 @@ beforeEach(async () => {
   spawnMock.mockReset().mockImplementation((_bin, args) => {
     const child = Object.assign(new ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough() });
     queueMicrotask(() => {
-      child.stdout.end(Array.isArray(args) && args[0] === "--version" ? "30.0.0\n" : "");
+      child.emit("spawn");
+      child.stdout.end(Array.isArray(args) && args[0] === "--version" ? "30.2.4\n" : "");
       child.stderr.end();
+      child.emit("exit", 0, null);
       child.emit("close", 0, null);
     });
     return child;
@@ -42,12 +45,12 @@ afterEach(async () => {
 
 describe("CLI discovery trust", () => {
   it.each([
-    ["drawio_check", {}],
-    ["drawio_export", { format: "png" }],
-    ["drawio_animate", { steps: [{ effect: "fadeIn", cells: ["a"] }], storyboard: false }],
-    ["drawio_from_mermaid", { input: undefined, mermaid: "graph TD\n  A --> B" }],
-    ["drawio_layout", { preset: "verticalFlow" }],
-  ])("does not probe an unconfigured executable from %s", async (name, options) => {
+    ["drawio_check", "drawio", {}],
+    ["drawio_export", "png", { format: "png" }],
+    ["drawio_animate", "svg", { steps: [{ effect: "highlight", cells: ["a"], duration: 400 }], storyboard: false }],
+    ["drawio_from_mermaid", "drawio", { input: undefined, mermaid: "graph TD\n  A --> B" }],
+    ["drawio_layout", "drawio", { preset: "verticalFlow" }],
+  ])("does not probe an unconfigured executable from %s", async (name, extension, options) => {
     const input = join(dir, "diagram.drawio");
     await writeFile(input, `<mxfile><diagram><mxGraphModel><root>
       <mxCell id="0"/><mxCell id="1" parent="0"/>
@@ -57,7 +60,9 @@ describe("CLI discovery trust", () => {
     await writeFile(binary, "");
     const { pi, tools } = makeMockPi();
     drawme(pi as never);
-    await tools.get(name)!.execute("t", { input, output: join(dir, "output.drawio"), ...options, binary });
+    await tools.get(name)!.execute(
+      "t", { input, output: join(dir, `output.${extension}`), ...options, binary }, undefined, undefined, { cwd: dir },
+    );
 
     expect(spawnMock.mock.calls.map(([bin]) => bin)).not.toContain(binary);
     expect(spawnMock).toHaveBeenCalledWith("drawio", ["--version"], expect.anything());
@@ -69,7 +74,7 @@ describe("CLI discovery trust", () => {
     await writeFile(binary, "");
     vi.stubEnv("DRAWME_DRAWIO_BINARY", binary);
 
-    await expect(resolveBinary()).resolves.toMatchObject({ available: true, binary, version: "30.0.0", supportsMermaid: true });
+    await expect(resolveBinary()).resolves.toMatchObject({ available: true, binary, version: "30.2.4", supportsMermaid: true });
     expect(spawnMock).toHaveBeenCalledExactlyOnceWith(binary, ["--version"], expect.anything());
   });
 
@@ -96,14 +101,79 @@ describe("desktop opener trust", () => {
     );
   });
 
-  it("opens a supported export through its absolute path", async () => {
+  it("hands off a dash-prefixed filename as one absolute operand after a zero exit", async () => {
+    vi.mocked(platform).mockReturnValue("linux");
+    const name = "-Team Plan.drawio.png";
+    const document = join(dir, name);
+    await writeFile(document, "");
+    const cwd = vi.spyOn(process, "cwd").mockReturnValueOnce(dir);
+    try {
+      await expect(openFile(name)).resolves.toEqual({ opener: "xdg-open" });
+    } finally {
+      cwd.mockRestore();
+    }
+    expect(spawnMock).toHaveBeenCalledExactlyOnceWith("xdg-open", [document], expect.not.objectContaining({ shell: true }));
+  });
+
+  it("reports a missing Linux launcher as an actionable failure", async () => {
     vi.mocked(platform).mockReturnValue("linux");
     const document = join(dir, "Team Plan.drawio.png");
     await writeFile(document, "");
-
-    await expect(openFile(relative(process.cwd(), document))).resolves.toEqual({ opener: "xdg-open" });
-    expect(spawnMock).toHaveBeenCalledExactlyOnceWith("xdg-open", [document], expect.anything());
+    spawnMock.mockImplementationOnce(() => {
+      const child = new ChildProcess();
+      queueMicrotask(() => child.emit("error", Object.assign(new Error("private fixture"), { code: "ENOENT" })));
+      return child;
+    });
+    await expect(openFile(document)).rejects.toThrow(/^xdg-open.*executable not found.*desktop file association/);
   });
+
+  it.each([[7, null, "code 7"], [null, "SIGTERM", "SIGTERM"]])(
+    "reports Linux launcher failure after spawn (status %s, signal %s)", async (code, signal, reason) => {
+      vi.mocked(platform).mockReturnValue("linux");
+      const document = join(dir, "Team Plan.drawio.png");
+      await writeFile(document, "");
+      spawnMock.mockImplementationOnce(() => {
+        const child = new ChildProcess();
+        queueMicrotask(() => {
+          child.emit("spawn");
+          child.emit("exit", code, signal);
+          child.emit("close", code, signal);
+        });
+        return child;
+      });
+      await expect(openFile(document)).rejects.toThrow(new RegExp(`^xdg-open.*${reason}.*desktop file association`));
+    },
+  );
+
+  it.skipIf(process.platform !== "linux")("acknowledges a foreground Linux viewer and leaves it alive past the old 15s limit", async () => {
+    vi.mocked(platform).mockReturnValue("linux");
+    const document = join(dir, "Team Plan.drawio.png");
+    await writeFile(document, "");
+    const { spawn: actualSpawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    let viewer: ChildProcess | undefined;
+    let closed: Promise<void> | undefined;
+    spawnMock.mockImplementationOnce((_bin, _args, options) => {
+      const child = actualSpawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], options);
+      viewer = child;
+      closed = new Promise((resolve) => child.once("close", () => resolve()));
+      return child;
+    });
+
+    const started = performance.now();
+    try {
+      await expect(openFile(document)).resolves.toEqual({ opener: "xdg-open" });
+      const acknowledgedAt = performance.now() - started;
+      expect(acknowledgedAt).toBeGreaterThanOrEqual(450);
+      expect(acknowledgedAt).toBeLessThan(5000);
+      await delay(Math.max(0, 15_250 - acknowledgedAt));
+      expect(viewer?.exitCode).toBeNull();
+      expect(viewer?.signalCode).toBeNull();
+      expect(process.kill(viewer!.pid!, 0)).toBe(true);
+    } finally {
+      viewer?.kill();
+      await closed;
+    }
+  }, 24_000);
 
   it("does not hand a file with an unsupported extension to the desktop", async () => {
     const document = join(dir, "notes.txt");
