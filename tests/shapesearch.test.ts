@@ -20,11 +20,26 @@ describe("searchShapes (over the bundled shape index)", () => {
     ]);
   });
 
-  it("finds an AWS Lambda shape and ranks the verbatim title first", () => {
-    const r = searchShapes("aws lambda", 5);
-    expect(r.length).toBeGreaterThan(0);
-    // the top hit's title should mention lambda (verbatim-title tiebreaker)
-    expect(r[0].title.toLowerCase()).toContain("lambda");
+  it("ranks the exact alphanumeric EC2 title first", () => {
+    expect(searchShapes("ec2", 1)).toMatchObject([
+      { title: "EC2", style: expect.stringMatching(/(?:^|;)(?:shape=mxgraph\.aws3\.ec2|resIcon=mxgraph\.aws4\.ec2);/) },
+    ]);
+  });
+
+  it("prefers a full alphanumeric title over an earlier title containing the same term", () => {
+    expect(searchShapes("s3", 1)[0]?.title).toBe("S3");
+  });
+
+  it("ranks the same AWS Lambda shapes for camel-case and spaced queries", () => {
+    const spaced = searchShapes("aws lambda", 5);
+    expect(spaced[0]?.title.toLowerCase()).toContain("lambda");
+    expect(searchShapes("awsLambda", 5)).toEqual(spaced);
+  });
+
+  it("keeps alphanumeric library tags intact in multi-term queries", () => {
+    const spaced = searchShapes("aws4 lambda", 1);
+    expect(spaced[0]?.style).toContain("resIcon=mxgraph.aws4.lambda;");
+    expect(searchShapes("aws4Lambda", 1)).toEqual(spaced);
   });
 
   it("finds a UML actor shape", () => {
@@ -32,8 +47,13 @@ describe("searchShapes (over the bundled shape index)", () => {
     expect(r.some((m) => m.title.toLowerCase().includes("actor") || m.style.toLowerCase().includes("actor"))).toBe(true);
   });
 
-  it("respects the limit", () => {
-    expect(searchShapes("aws", 3).length).toBeLessThanOrEqual(3);
+  it.each([-1, 1.5])("rejects an invalid result limit of %s", (limit) => {
+    expect(() => searchShapes("aws", limit)).toThrow();
+  });
+
+  it("respects zero and positive result limits", () => {
+    expect(searchShapes("aws", 0)).toEqual([]);
+    expect(searchShapes("aws", 3)).toHaveLength(3);
   });
 
   it("returns nothing for gibberish", () => {
