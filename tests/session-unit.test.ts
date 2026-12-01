@@ -265,10 +265,14 @@ describe("registered commands", () => {
     const [older, capable] = wired.sent.map((workflow) => workflow.split("\n"));
     const step = (workflow: string[], n: number) => workflow.find((line) => line.startsWith(`${n}. **`));
     expect(step(older, 1)).toContain("Mermaid import: supported; --layout: supported");
-    expect(step(older, 5)).toMatch(/omit `pageIndex`.*first page.*32\.4\.1/i);
+    const olderPreview = step(older, 5);
+    expect(olderPreview).toMatch(/omit `pageIndex`.*first page.*32\.4\.1/i);
+    expect(olderPreview).toContain("review those pages structurally");
+    expect(olderPreview).toContain("report them as not visually reviewed");
+    expect(olderPreview).toContain("never substitute page 1 for a later page");
+    expect(olderPreview).not.toContain("one preview per page with `pageIndex`");
     expect(step(older, 9)).toMatch(/without `pageIndex`.*first page.*32\.4\.1/i);
     expect(step(older, 9)).toContain("Do not substitute the first page for a requested later page");
-    expect(step(older, 5)).not.toContain("one preview per page with `pageIndex`");
     expect(step(older, 9)).not.toContain("export each page with `pageIndex`");
     expect(step(capable, 5)).toContain("one preview per page with `pageIndex`");
     expect(step(capable, 9)).toContain("export each page with `pageIndex` and a distinct `output`");
