@@ -197,55 +197,74 @@ export function motionCells(model: DomEl): Map<string, MotionCell> {
   return result;
 }
 
+type AddMotionError = (render: () => string) => void;
+type MotionFinding = (severity: "errors", render: () => string) => void;
+
+function motionFindings(emit?: MotionFinding) {
+  const errors: string[] = [];
+  let failed = false;
+  return {
+    errors,
+    get failed() { return failed; },
+    addError(render: () => string) {
+      failed = true;
+      if (emit) emit("errors", render);
+      else errors.push(render());
+    },
+  };
+}
+
 /** Shape-check raw JSON (from a tool call or the stored attribute) into a spec. */
 export function parseMotionSpec(
   raw: unknown, errors: string[], overrides?: Pick<MotionSpec, "loop" | "hold">,
 ): MotionSpec | null {
+  return parseSpec(raw, (render) => { errors.push(render()); }, overrides);
+}
+
+function parseSpec(raw: unknown, addError: AddMotionError, overrides?: Pick<MotionSpec, "loop" | "hold">): MotionSpec | null {
   const original = isObject(raw) && isObject(raw.motion) ? raw.motion : raw;
   if (!isObject(original)) {
-    errors.push("motion spec must be an object with a steps array");
+    addError(() => "motion spec must be an object with a steps array");
     return null;
   }
-  const value = {
-    steps: original.steps,
-    loop: overrides?.loop === undefined ? original.loop : overrides.loop,
-    hold: overrides?.hold === undefined ? original.hold : overrides.hold,
-  };
-  if (!Array.isArray(value.steps) || value.steps.length === 0) {
-    errors.push("motion spec must contain a non-empty steps array");
+  const rawSteps = original.steps;
+  const loop = overrides?.loop === undefined ? original.loop : overrides.loop;
+  const rawHold = overrides?.hold === undefined ? original.hold : overrides.hold;
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
+    addError(() => "motion spec must contain a non-empty steps array");
     return null;
   }
-  if (value.steps.length > MAX_STEPS) errors.push(`motion spec has ${value.steps.length} steps (maximum ${MAX_STEPS})`);
-  if (value.loop !== undefined && typeof value.loop !== "boolean") errors.push("motion loop must be a boolean");
-  const hold = value.hold === undefined ? null : finite(value.hold);
-  if (value.hold !== undefined && (hold === null || hold < 0 || hold > MAX_DURATION_MS)) {
-    errors.push(`motion hold must be between 0 and ${MAX_DURATION_MS} ms`);
+  if (rawSteps.length > MAX_STEPS) addError(() => `motion spec has ${rawSteps.length} steps (maximum ${MAX_STEPS})`);
+  if (loop !== undefined && typeof loop !== "boolean") addError(() => "motion loop must be a boolean");
+  const hold = rawHold === undefined ? null : finite(rawHold);
+  if (rawHold !== undefined && (hold === null || hold < 0 || hold > MAX_DURATION_MS)) {
+    addError(() => `motion hold must be between 0 and ${MAX_DURATION_MS} ms`);
   }
 
   const steps: MotionStep[] = [];
-  value.steps.forEach((raw: unknown, index: number) => {
+  rawSteps.forEach((raw: unknown, index: number) => {
     const n = index + 1;
     if (!isObject(raw)) {
-      errors.push(`motion step ${n} must be an object`);
+      addError(() => `motion step ${n} must be an object`);
       return;
     }
     const effect = raw.effect;
     if (typeof effect !== "string" || !(MOTION_EFFECTS as readonly string[]).includes(effect)) {
-      errors.push(`motion step ${n} has unknown effect '${String(effect)}' (expected ${MOTION_EFFECTS.join(", ")})`);
+      addError(() => `motion step ${n} has unknown effect '${String(effect)}' (expected ${MOTION_EFFECTS.join(", ")})`);
       return;
     }
     const step: MotionStep = { effect: effect as MotionEffect };
-    parseStepTiming(raw, step, n, errors);
+    parseStepTiming(raw, step, n, addError);
     if (raw.direction !== undefined) {
       if (typeof raw.direction !== "string" || !(SLIDE_DIRECTIONS as readonly string[]).includes(raw.direction)) {
-        errors.push(`motion step ${n} direction must be one of ${SLIDE_DIRECTIONS.join(", ")}`);
+        addError(() => `motion step ${n} direction must be one of ${SLIDE_DIRECTIONS.join(", ")}`);
       } else {
         step.direction = raw.direction as SlideDirection;
       }
     }
     if (raw.color !== undefined) {
       if (typeof raw.color !== "string" || !COLOR.test(raw.color)) {
-        errors.push(`motion step ${n} color must be a hex color such as #2563eb`);
+        addError(() => `motion step ${n} color must be a hex color such as #2563eb`);
       } else {
         step.color = raw.color;
       }
@@ -253,16 +272,16 @@ export function parseMotionSpec(
     steps.push(step);
   });
   return {
-    ...(value.loop === undefined ? {} : { loop: value.loop === true }),
+    ...(loop === undefined ? {} : { loop: loop === true }),
     ...(hold === null ? {} : { hold }),
     steps,
   };
 }
 
-function parseStepTiming(raw: Record<string, unknown>, step: MotionStep, n: number, errors: string[]): void {
+function parseStepTiming(raw: Record<string, unknown>, step: MotionStep, n: number, addError: AddMotionError): void {
   if (raw.cells !== undefined) {
     if (!Array.isArray(raw.cells) || raw.cells.some((id) => typeof id !== "string")) {
-      errors.push(`motion step ${n} cells must be an array of cell ids`);
+      addError(() => `motion step ${n} cells must be an array of cell ids`);
     } else {
       step.cells = raw.cells as string[];
     }
@@ -270,11 +289,11 @@ function parseStepTiming(raw: Record<string, unknown>, step: MotionStep, n: numb
   for (const key of ["duration", "stagger", "value"] as const) {
     if (raw[key] === undefined) continue;
     const number = finite(raw[key]);
-    if (number === null) errors.push(`motion step ${n} ${key} must be a number`);
+    if (number === null) addError(() => `motion step ${n} ${key} must be a number`);
     else step[key] = number;
   }
   if (raw.parallel !== undefined) {
-    if (typeof raw.parallel !== "boolean") errors.push(`motion step ${n} parallel must be a boolean`);
+    if (typeof raw.parallel !== "boolean") addError(() => `motion step ${n} parallel must be a boolean`);
     else step.parallel = raw.parallel;
   }
 }
@@ -345,7 +364,7 @@ interface ResolvedStep {
 function resolveSteps(
   spec: MotionSpec,
   cells: Map<string, MotionCell>,
-  errors: string[],
+  addError: AddMotionError,
   accent: string,
 ): ResolvedStep[] {
   const resolved: ResolvedStep[] = [];
@@ -353,16 +372,16 @@ function resolveSteps(
     const number = index + 1;
     const where = `motion step ${number} (${step.effect})`;
     const duration = step.duration ?? (step.effect === "wait" ? null : DEFAULT_DURATION[step.effect]);
-    if (duration === null) errors.push(`${where} needs a duration in ms`);
+    if (duration === null) addError(() => `${where} needs a duration in ms`);
     else if (duration < 0 || duration > MAX_DURATION_MS || (step.effect !== "wait" && duration === 0)) {
-      errors.push(`${where} duration must be between ${step.effect === "wait" ? 0 : 1} and ${MAX_DURATION_MS} ms`);
+      addError(() => `${where} duration must be between ${step.effect === "wait" ? 0 : 1} and ${MAX_DURATION_MS} ms`);
     }
     const stagger = step.stagger ?? 0;
-    if (stagger < 0 || stagger > MAX_DURATION_MS) errors.push(`${where} stagger must be between 0 and ${MAX_DURATION_MS} ms`);
-    if (step.parallel && index === 0) errors.push(`${where} cannot be parallel: there is no previous step`);
+    if (stagger < 0 || stagger > MAX_DURATION_MS) addError(() => `${where} stagger must be between 0 and ${MAX_DURATION_MS} ms`);
+    if (step.parallel && index === 0) addError(() => `${where} cannot be parallel: there is no previous step`);
     const ids = step.cells ?? [];
-    validateStepOptions(step, ids, where, errors);
-    validateStepCells(step, ids, cells, where, errors);
+    validateStepOptions(step, ids, where, addError);
+    validateStepCells(step, ids, cells, where, addError);
     resolved.push({
       number,
       effect: step.effect,
@@ -378,39 +397,39 @@ function resolveSteps(
   return resolved;
 }
 
-function validateStepOptions(step: MotionStep, ids: string[], where: string, errors: string[]): void {
+function validateStepOptions(step: MotionStep, ids: string[], where: string, addError: AddMotionError): void {
   if (step.value !== undefined && (step.effect !== "dim" || step.value < 0 || step.value > 1)) {
-    errors.push(`${where} value is only valid for dim and must be between 0 and 1`);
+    addError(() => `${where} value is only valid for dim and must be between 0 and 1`);
   }
-  if (step.direction !== undefined && step.effect !== "slideIn") errors.push(`${where} direction is only valid for slideIn`);
+  if (step.direction !== undefined && step.effect !== "slideIn") addError(() => `${where} direction is only valid for slideIn`);
   if (step.color !== undefined && step.effect !== "highlight" && step.effect !== "travel") {
-    errors.push(`${where} color is only valid for highlight and travel`);
+    addError(() => `${where} color is only valid for highlight and travel`);
   }
   if (step.effect === "wait") {
-    if (ids.length > 0) errors.push(`${where} must not list cells`);
+    if (ids.length > 0) addError(() => `${where} must not list cells`);
   } else if (ids.length === 0) {
-    errors.push(`${where} must list at least one cell id`);
+    addError(() => `${where} must list at least one cell id`);
   }
-  if (new Set(ids).size !== ids.length) errors.push(`${where} lists a cell more than once`);
+  if (new Set(ids).size !== ids.length) addError(() => `${where} lists a cell more than once`);
 }
 
 function validateStepCells(
-  step: MotionStep, ids: string[], cells: Map<string, MotionCell>, where: string, errors: string[],
+  step: MotionStep, ids: string[], cells: Map<string, MotionCell>, where: string, addError: AddMotionError,
 ): void {
   for (const id of ids) {
     const cell = cells.get(id);
     if (!cell) {
-      errors.push(`${where} references missing cell '${id}'`);
+      addError(() => `${where} references missing cell '${id}'`);
       continue;
     }
-    if (cell.visible === false) errors.push(`${where} targets '${id}', hidden in the authored page; remove visible=0 from the cell or its ancestors`);
-    if (EDGE_ONLY.has(step.effect) && cell.kind !== "edge") errors.push(`${where} needs a connector, but '${id}' is a shape`);
+    if (cell.visible === false) addError(() => `${where} targets '${id}', hidden in the authored page; remove visible=0 from the cell or its ancestors`);
+    if (EDGE_ONLY.has(step.effect) && cell.kind !== "edge") addError(() => `${where} needs a connector, but '${id}' is a shape`);
     if (step.effect !== "drawIn" || cell.kind !== "edge") continue;
     if (styleValue(cell.style, "dashed") === "1") {
-      errors.push(`${where} cannot draw dashed connector '${id}'; use fadeIn or make it solid`);
+      addError(() => `${where} cannot draw dashed connector '${id}'; use fadeIn or make it solid`);
     }
     if (styleValue(cell.style, "flowAnimation") === "1") {
-      errors.push(`${where} cannot draw connector '${id}' because it uses flowAnimation=1; use fadeIn`);
+      addError(() => `${where} cannot draw connector '${id}' because it uses flowAnimation=1; use fadeIn`);
     }
   }
 }
@@ -501,33 +520,33 @@ function parentVisibility(
   return { after, until, openStart };
 }
 
-function batchEvents(batch: ResolvedStep[], time: number, tracks: Map<string, CellTracks>, errors: string[]) {
+function batchEvents(batch: ResolvedStep[], time: number, tracks: Map<string, CellTracks>, addError: AddMotionError) {
   const events = new Map<string, MotionEvent>();
   let span = 0;
   for (const step of batch) {
     span = Math.max(span, step.duration + step.stagger * Math.max(0, step.cells.length - 1));
     step.cells.forEach((id, order) => {
-      if (events.has(id)) errors.push(`motion step ${step.number} (${step.effect}) targets '${id}' again in the same parallel group`);
+      if (events.has(id)) addError(() => `motion step ${step.number} (${step.effect}) targets '${id}' again in the same parallel group`);
       else events.set(id, { step, start: time + step.stagger * order, opacity: tracks.get(id)!.opacity.current as number });
     });
   }
   return { events, span };
 }
 
-function visualEvent(id: string, event: MotionEvent, parents: ReturnType<typeof parentVisibility>, errors: string[]): boolean | null {
+function visualEvent(id: string, event: MotionEvent, parents: ReturnType<typeof parentVisibility>, addError: AddMotionError): boolean | null {
   const { step, start, opacity } = event;
-  const where = `motion step ${step.number} (${step.effect})`;
+  const where = () => `motion step ${step.number} (${step.effect})`;
   if (ENTRANCES.has(step.effect) && (step.effect === "fadeIn" ? opacity === 1 : opacity > 0)) {
-    errors.push(`${where} targets '${id}', which is already visible; fade it out first or use highlight`);
+    addError(() => `${where()} targets '${id}', which is already visible; fade it out first or use highlight`);
     return null;
   }
   const emphasis = step.effect === "highlight" || step.effect === "travel";
   if (emphasis && opacity === 0) {
-    errors.push(`${where} targets '${id}', which is hidden at that point; reveal it first`);
+    addError(() => `${where()} targets '${id}', which is hidden at that point; reveal it first`);
     return null;
   }
   if (emphasis && (start < parents.after || (start === parents.after && parents.openStart) || start >= parents.until)) {
-    errors.push(`${where} targets '${id}', hidden by an ancestor at that point; reveal the container first`);
+    addError(() => `${where()} targets '${id}', hidden by an ancestor at that point; reveal the container first`);
     return null;
   }
   const change = opacityChange(event);
@@ -542,9 +561,15 @@ export function compileMotion(
   cells: Map<string, MotionCell>,
   accent: string = DEFAULT_ACCENT,
 ): MotionAnalysis {
-  const errors: string[] = [];
-  const steps = resolveSteps(spec, cells, errors, accent);
-  if (errors.length > 0) return { spec, compiled: null, errors };
+  return compileTimeline(spec, cells, accent, motionFindings());
+}
+
+function compileTimeline(
+  spec: MotionSpec, cells: Map<string, MotionCell>, accent: string, findings: ReturnType<typeof motionFindings>,
+): MotionAnalysis {
+  const { errors, addError } = findings;
+  const steps = resolveSteps(spec, cells, addError, accent);
+  if (findings.failed) return { spec, compiled: null, errors };
 
   // A first entrance starts hidden; other effects start from the authored opacity.
   const tracks = new Map<string, CellTracks>();
@@ -558,12 +583,12 @@ export function compileMotion(
   const drawInEdges = new Set<string>();
   let time = 0;
   for (const batch of batches(steps)) {
-    const { events, span } = batchEvents(batch, time, tracks, errors);
+    const { events, span } = batchEvents(batch, time, tracks, addError);
     let visual = false;
     const invalid = new Set<string>();
     // Evaluate the whole batch against its starting state before mutating any track.
     for (const [id, event] of events) {
-      const outcome = visualEvent(id, event, parentVisibility(id, cells, events, tracks), errors);
+      const outcome = visualEvent(id, event, parentVisibility(id, cells, events, tracks), addError);
       if (outcome === null) invalid.add(id);
       else if (outcome) visual = true;
     }
@@ -628,9 +653,9 @@ export function compileMotion(
       frames.push({ time, label: frameLabel(batch), opacity, accent });
     }
   }
-  if (time > MAX_TOTAL_MS) errors.push(`motion sequence lasts ${Math.round(time)} ms (maximum ${MAX_TOTAL_MS} ms)`);
-  if (frames.length === 0) errors.push("motion sequence has no effective visual change");
-  if (errors.length > 0) return { spec, compiled: null, errors };
+  if (time > MAX_TOTAL_MS) addError(() => `motion sequence lasts ${Math.round(time)} ms (maximum ${MAX_TOTAL_MS} ms)`);
+  if (frames.length === 0) addError(() => "motion sequence has no effective visual change");
+  if (findings.failed) return { spec, compiled: null, errors };
 
   const loop = spec.loop ?? true;
   const sequenceMs = Math.max(1, time);
@@ -761,20 +786,21 @@ export function selectPage(root: DomEl, pageIndex = 1): { diagram: DomEl; model:
   return { diagram, model, name: attr(diagram, "name") ?? "?" };
 }
 
-/** Parse and compile the motion stored on a page; null when none is stored. */
-export function analyzeStoredMotion(model: DomEl): MotionAnalysis | null {
+/** Parse and compile stored motion. With a sink, emit each error synchronously instead of returning it. */
+export function analyzeStoredMotion(model: DomEl, emit?: MotionFinding): MotionAnalysis | null {
   const raw = readStoredMotion(model);
   if (raw === null || raw.trim() === "") return null;
-  const errors: string[] = [];
+  const findings = motionFindings(emit);
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    return { spec: null, compiled: null, errors: [`stored motion contains malformed JSON: ${(error as Error).message}`] };
+    findings.addError(() => `stored motion contains malformed JSON: ${(error as Error).message}`);
+    return { spec: null, compiled: null, errors: findings.errors };
   }
-  const spec = parseMotionSpec(parsed, errors);
-  if (!spec || errors.length > 0) return { spec, compiled: null, errors };
-  return compileMotion(spec, motionCells(model), themeAccent(model));
+  const spec = parseSpec(parsed, findings.addError);
+  if (!spec || findings.failed) return { spec, compiled: null, errors: findings.errors };
+  return compileTimeline(spec, motionCells(model), themeAccent(model), findings);
 }
 
 /** Default motion accent for a page: the Dark preset accent on a dark background, else the Light one. */
