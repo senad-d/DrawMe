@@ -46,6 +46,8 @@
     "SECURITY.md",
     "CHANGELOG.md",
     "docs/**/*.md",
+    "docs/diagrams/drawme-architecture-overview.drawio",
+    "docs/diagrams/drawme-architecture-overview.png",
     "assets/**/*",
     "example/**/*.drawio",
     "src/**/*.ts",

@@ -165,13 +165,9 @@ Registered for the model to call directly.
 
 ## Architecture
 
-```text
-Natural-language request
-  └── Pi agent
-        └── DrawMe extension  (check · validate · export · shape search · Mermaid · layout · explain · open)
-              └── draw.io desktop CLI  (renders and exports, local process)
-                    └── Deliverables: .drawio source + PNG / SVG (static or animated) / PDF / JPG
-```
+![DrawMe architecture: Pi turns a plain-language prompt into editable .drawio source. The DrawMe extension validates the diagram and uses draw.io Desktop to render shareable files locally.](docs/diagrams/drawme-architecture-overview.png)
+
+[Editable draw.io source](docs/diagrams/drawme-architecture-overview.drawio)
 
 The extension factory in `src/index.ts` registers the tools and commands. Rendering, conversion, and layout launch the draw.io CLI on demand with an argument list rather than a shell; validation, shape search, and explanation run directly in the extension.
 
