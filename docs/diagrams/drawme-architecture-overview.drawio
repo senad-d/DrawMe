@@ -1,0 +1,52 @@
+<mxfile host="app.diagrams.net">
+  <diagram id="drawme-overview" name="DrawMe architecture overview">
+    <mxGraphModel dx="1185" dy="711" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1185" pageHeight="711" background="#FFFFFF">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="kicker" value="&lt;span style=&quot;letter-spacing:1.6px&quot;&gt;DRAWME / ARCHITECTURE&lt;/span&gt;" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;spacing=0;fontFamily=Helvetica;fontSize=14;fontStyle=1;fontColor=#2563EB;" vertex="1" parent="1">
+          <mxGeometry x="40" y="40" width="500" height="24" as="geometry"/>
+        </mxCell>
+        <mxCell id="title" value="From prompt to editable diagram" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;spacing=0;fontFamily=Helvetica;fontSize=42;fontStyle=1;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="40" y="72" width="1105" height="55" as="geometry"/>
+        </mxCell>
+        <mxCell id="subtitle" value="One prompt in Pi gives you a diagram you can keep editing and share." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;spacing=0;fontFamily=Helvetica;fontSize=19;fontColor=#475569;" vertex="1" parent="1">
+          <mxGeometry x="40" y="131" width="1080" height="32" as="geometry"/>
+        </mxCell>
+        <mxCell id="prompt" value="&lt;div style=&quot;font-size:12px;font-weight:bold;letter-spacing:1px;color:#475569;margin-bottom:8px&quot;&gt;INPUT&lt;/div&gt;&lt;div style=&quot;font-size:23px;font-weight:bold;margin-bottom:6px&quot;&gt;Your idea&lt;/div&gt;&lt;div style=&quot;font-size:15px;color:#475569&quot;&gt;Describe your diagram&lt;br&gt;in plain language.&lt;/div&gt;" style="rounded=1;absoluteArcSize=1;arcSize=14;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;spacingTop=14;spacingLeft=12;fontFamily=Helvetica;fontSize=15;strokeWidth=1.5;fillColor=#FFFFFF;strokeColor=#CBD5E1;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="40" y="210" width="210" height="136" as="geometry"/>
+        </mxCell>
+        <mxCell id="pi" value="&lt;div style=&quot;font-size:23px;font-weight:bold;color:#0F172A;margin-bottom:6px&quot;&gt;Pi coding agent&lt;/div&gt;&lt;div style=&quot;font-size:15px;color:#475569&quot;&gt;Plans, writes and refines the diagram.&lt;/div&gt;" style="rounded=1;absoluteArcSize=1;arcSize=16;whiteSpace=wrap;html=1;container=1;collapsible=0;pointerEvents=0;align=left;verticalAlign=top;spacing=10;spacingLeft=12;spacingTop=12;fontFamily=Helvetica;fontSize=15;strokeWidth=1.5;fillColor=#F8FAFC;strokeColor=#CBD5E1;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="375" y="210" width="365" height="218" as="geometry"/>
+        </mxCell>
+        <mxCell id="drawme" value="&lt;div style=&quot;font-size:21px;font-weight:bold;margin-bottom:6px&quot;&gt;DrawMe &lt;span style=&quot;font-size:13px;font-weight:normal;color:#1E40AF&quot;&gt;· Pi extension&lt;/span&gt;&lt;/div&gt;&lt;div style=&quot;font-size:15px;color:#1E3A8A&quot;&gt;Validates structure and prepares exports.&lt;/div&gt;" style="rounded=1;absoluteArcSize=1;arcSize=12;whiteSpace=wrap;html=1;align=left;spacing=10;spacingLeft=10;fontFamily=Helvetica;fontSize=15;strokeWidth=1.5;fillColor=#EFF6FF;strokeColor=#2563EB;fontColor=#1E3A8A;" vertex="1" parent="pi">
+          <mxGeometry x="22" y="99" width="321" height="96" as="geometry"/>
+        </mxCell>
+        <mxCell id="source" value="&lt;div style=&quot;font-size:12px;font-weight:bold;letter-spacing:1px;color:#475569;margin-bottom:8px&quot;&gt;EDITABLE SOURCE&lt;/div&gt;&lt;div style=&quot;font-size:23px;font-weight:bold;margin-bottom:6px&quot;&gt;.drawio&lt;/div&gt;&lt;div style=&quot;font-size:15px;color:#475569&quot;&gt;Open, edit and reuse in draw.io.&lt;/div&gt;" style="rounded=1;absoluteArcSize=1;arcSize=14;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;spacingTop=14;spacingLeft=12;fontFamily=Helvetica;fontSize=15;strokeWidth=1.5;fillColor=#FFFFFF;strokeColor=#CBD5E1;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="860" y="210" width="285" height="136" as="geometry"/>
+        </mxCell>
+        <mxCell id="renderer" value="&lt;div style=&quot;font-size:12px;font-weight:bold;letter-spacing:1px;color:#475569;margin-bottom:8px&quot;&gt;LOCAL RENDERER&lt;/div&gt;&lt;div style=&quot;font-size:23px;font-weight:bold;margin-bottom:6px&quot;&gt;draw.io Desktop&lt;/div&gt;&lt;div style=&quot;font-size:15px;color:#475569&quot;&gt;Renders previews and export formats.&lt;/div&gt;" style="rounded=1;absoluteArcSize=1;arcSize=14;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;spacingTop=14;spacingLeft=12;fontFamily=Helvetica;fontSize=15;strokeWidth=1.5;fillColor=#F8FAFC;strokeColor=#CBD5E1;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="375" y="535" width="365" height="136" as="geometry"/>
+        </mxCell>
+        <mxCell id="exports" value="&lt;div style=&quot;font-size:12px;font-weight:bold;letter-spacing:1px;color:#475569;margin-bottom:8px&quot;&gt;EXPORTS&lt;/div&gt;&lt;div style=&quot;font-size:23px;font-weight:bold;margin-bottom:6px&quot;&gt;Ready to share&lt;/div&gt;&lt;div style=&quot;font-size:15px;color:#475569&quot;&gt;PNG · SVG · PDF · JPG&lt;br&gt;Verified animated SVG&lt;/div&gt;" style="rounded=1;absoluteArcSize=1;arcSize=14;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacing=10;spacingTop=14;spacingLeft=12;fontFamily=Helvetica;fontSize=15;strokeWidth=1.5;fillColor=#FFFFFF;strokeColor=#CBD5E1;fontColor=#0F172A;" vertex="1" parent="1">
+          <mxGeometry x="860" y="535" width="285" height="136" as="geometry"/>
+        </mxCell>
+        <mxCell id="prompt-pi" value="Prompts" style="edgeStyle=segmentEdgeStyle;rounded=1;arcSize=10;html=1;strokeColor=#2563EB;strokeWidth=2;endArrow=blockThin;endFill=1;endSize=8;fontFamily=Helvetica;fontSize=13;fontColor=#475569;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;entryX=0;entryY=0.311926606;" edge="1" parent="1" source="prompt" target="pi">
+          <mxGeometry x="0" y="0" relative="1" as="geometry"><mxPoint x="0" y="-17" as="offset"/><Array as="points"><mxPoint x="312.5" y="278"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="pi-source" value="Authors" style="edgeStyle=segmentEdgeStyle;rounded=1;arcSize=10;html=1;strokeColor=#2563EB;strokeWidth=2;endArrow=blockThin;endFill=1;endSize=8;fontFamily=Helvetica;fontSize=13;fontColor=#475569;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.311926606;entryX=0;entryY=0.5;" edge="1" parent="1" source="pi" target="source">
+          <mxGeometry x="0" y="0" relative="1" as="geometry"><mxPoint x="0" y="-17" as="offset"/><Array as="points"><mxPoint x="800" y="278"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="drawme-renderer" value="Runs renderer" style="edgeStyle=segmentEdgeStyle;rounded=1;arcSize=10;html=1;strokeColor=#64748B;strokeWidth=1.5;endArrow=blockThin;endFill=1;endSize=8;fontFamily=Helvetica;fontSize=13;fontColor=#475569;labelBackgroundColor=#FFFFFF;exitX=0.258566978;exitY=1;entryX=0.287671233;entryY=0;" edge="1" parent="1" source="drawme" target="renderer">
+          <mxGeometry x="0.16" y="0" relative="1" as="geometry"><mxPoint x="54" y="0" as="offset"/><Array as="points"><mxPoint x="480" y="480"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="source-renderer" value="Supplies XML" style="edgeStyle=segmentEdgeStyle;rounded=1;arcSize=10;html=1;strokeColor=#2563EB;strokeWidth=2;endArrow=blockThin;endFill=1;endSize=8;fontFamily=Helvetica;fontSize=13;fontColor=#475569;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;entryX=0.767123288;entryY=0;" edge="1" parent="1" source="source" target="renderer">
+          <mxGeometry x="0" y="0" relative="1" as="geometry"><mxPoint x="0" y="-17" as="offset"/><Array as="points"><mxPoint x="1002.5" y="467"/><mxPoint x="655" y="467"/></Array></mxGeometry>
+        </mxCell>
+        <mxCell id="renderer-exports" value="Renders" style="edgeStyle=segmentEdgeStyle;rounded=1;arcSize=10;html=1;strokeColor=#2563EB;strokeWidth=2;endArrow=blockThin;endFill=1;endSize=8;fontFamily=Helvetica;fontSize=13;fontColor=#475569;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" edge="1" parent="1" source="renderer" target="exports">
+          <mxGeometry x="0" y="0" relative="1" as="geometry"><mxPoint x="0" y="-17" as="offset"/><Array as="points"><mxPoint x="800" y="603"/></Array></mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
