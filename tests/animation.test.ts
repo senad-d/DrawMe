@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DOMParser } from "@xmldom/xmldom";
 import { analyzeDrawioAnimation, enhanceAnimatedSvg } from "../src/animation";
+import { validateXml } from "../src/validate";
 
 function source(animation: string | null, edgeStyle = ""): string {
   const root = animation === null
@@ -87,6 +88,41 @@ describe("animated SVG analysis", () => {
     expect(bareAnalysis).toEqual(wrappedAnalysis);
     expect(analyzeDrawioAnimation('<mxfile><diagram name="Packed">compressedData</diagram></mxfile>').errors)
       .toContain("compressed or missing page model cannot be inspected for animation");
+  });
+
+  it("stops native selector lookups when the shared diagnostic cap is reached", () => {
+    const missingIds = ["missing-first", "missing-second", "missing-third"];
+    const xml = source(JSON.stringify({ steps: missingIds.map((id) => ({ fadeIn: { cells: [id] } })) }))
+      .replace('<mxGeometry x="0"', '<mxGeometry x="-20"');
+    const mapHas = Map.prototype.has;
+    const lookedUp: string[] = [];
+    function measure(limits?: { maxDiagnostics: number }) {
+      lookedUp.length = 0;
+      try {
+        Map.prototype.has = function (key: unknown) {
+          if (typeof key === "string" && missingIds.includes(key)) lookedUp.push(key);
+          return mapHas.call(this, key);
+        };
+        return validateXml(xml, limits);
+      } finally {
+        Map.prototype.has = mapHas;
+      }
+    }
+
+    const full = measure();
+    expect(full.complete).toBe(true);
+    expect(full.errors).toEqual(missingIds.map((id) => expect.stringContaining(id)));
+    expect(lookedUp).toEqual(missingIds);
+
+    const capped = measure({ maxDiagnostics: 3 });
+    expect(capped).toMatchObject({
+      complete: false,
+      limit: "diagnostics",
+      errors: [expect.stringContaining("missing-first"), expect.stringContaining("Validation incomplete")],
+      warnings: [expect.stringContaining("'a' negative position")],
+      observations: [],
+    });
+    expect(lookedUp).toEqual(missingIds.slice(0, 2));
   });
 
   it("rejects invalid page indexes and legacy text sequences", () => {
