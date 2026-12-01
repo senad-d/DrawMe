@@ -327,6 +327,58 @@ describe("motion storage", () => {
     expect(result.observations.some((line) => line.includes("stored motion has 1 step(s)"))).toBe(true);
   });
 
+  it("stops stored-motion error production at the document diagnostic cap", () => {
+    const ids = ["missing-first", "missing-second", "missing-further"];
+    const stored = JSON.stringify({ steps: ids.map((id) => ({ effect: "fadeIn", cells: [id] })) }).replaceAll('"', "&quot;");
+    const xml = `<mxfile><diagram name="Flow"><mxGraphModel><root>
+      <mxCell id="0" ${MOTION_ATTRIBUTE}="${stored}"/><mxCell id="1" parent="0"/>
+      <mxCell id="a" vertex="1" parent="1"><mxGeometry x="-20" y="0" width="80" height="40" as="geometry"/></mxCell>
+      </root></mxGraphModel></diagram></mxfile>`;
+    const complete = validateXml(xml);
+    expect(complete.complete).toBe(true);
+    expect(complete.errors).toEqual(ids.map((id, i) => `page 'Flow': motion step ${i + 1} (fadeIn) references missing cell '${id}'`));
+
+    const get = Map.prototype.get;
+    let lateLookups = 0;
+    const limited = (() => {
+      Map.prototype.get = function (key: unknown) {
+        if (key === ids[2]) lateLookups++;
+        return get.call(this, key);
+      };
+      try {
+        return validateXml(xml, { maxDiagnostics: 3 });
+      } finally {
+        Map.prototype.get = get;
+      }
+    })();
+    expect(limited).toMatchObject({
+      complete: false,
+      limit: "diagnostics",
+      errors: [complete.errors[0], expect.stringContaining("diagnostic limit of 3 reached")],
+      warnings: [expect.stringContaining("vertex 'a' negative position")],
+      observations: [],
+    });
+    expect(lateLookups).toBe(1); // Admission only; the compiler must never reach this ID.
+  });
+
+  it.each([
+    ["{", "malformed JSON"],
+    [JSON.stringify({ hold: -1, steps: [{ effect: "fadeIn", cells: ["a"] }] }), "motion hold"],
+    [JSON.stringify({ steps: [{ effect: "fadeIn", cells: ["a"] }, { effect: "fadeIn", cells: ["a"] }] }), "already visible"],
+  ])("streams errors once and preserves the invalid-motion result (%s)", (raw, message) => {
+    const page = model();
+    storeMotion(page, raw);
+    const emitted: string[] = [];
+    const standalone = analyzeStoredMotion(page);
+    const streamed = analyzeStoredMotion(page, (severity: string, render: () => string) => {
+      expect(severity).toBe("errors");
+      emitted.push(render());
+    });
+    expect(standalone?.errors.join("\n")).toContain(message);
+    expect(emitted).toEqual(standalone?.errors);
+    expect(streamed).toEqual({ spec: standalone?.spec, compiled: null, errors: [] });
+  });
+
   it("detects dark page backgrounds and picks the matching default accent", () => {
     expect(isDarkBackground("#0B1220")).toBe(true);
     expect(isDarkBackground("#FFFFFF")).toBe(false);
