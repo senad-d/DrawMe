@@ -10,6 +10,11 @@ All notable changes to this project are documented here. The format is based on
 
 - Explicit raster sizes are now subject to the 6,000,000-pixel budget, including the border. `drawio_export` exposes `width` only; `height` is internal. See the [export reference](docs/reference.md#drawio_export) for format-specific sizing.
 
+## [0.2.0] - 2026-12-01
+
+- Linux rendering requires an unprivileged user, explicit page selection requires draw.io 32.4.1 or later, and nondefault animation outputs use page-specific storyboard names.
+- The five tools no longer accept a `binary` option; set `DRAWME_DRAWIO_BINARY` in Pi’s launch environment for a custom CLI, and use the desktop opener only for supported documents. `drawio_animate` rejects an exported SVG instead of reporting verified flow when a declared connector is missing or lacks the native animation marker.
+
 ## [0.1.11] - 2026-11-09
 
 ### Fixed
