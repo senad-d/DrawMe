@@ -1,15 +1,27 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { readFileSync, readdirSync } from "node:fs";
-import { resolve } from "node:path";
-import { MIN_OUTER_MARGIN, validateXml } from "../src/validate";
+import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import * as motion from "../src/motion";
+import { MIN_OUTER_MARGIN, type ValidateResult, validateFile, validateXml } from "../src/validate";
 
-/** Wrap a set of <mxCell> lines in a minimal valid .drawio document. */
-function doc(cells: string, modelAttributes = ""): string {
-  return `<mxfile><diagram name="Page-1"><mxGraphModel ${modelAttributes}><root>
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, open: vi.fn(fs.open), readFile: vi.fn(fs.readFile) };
+});
+
+function graph(cells: string, modelAttributes = ""): string {
+  return `<mxGraphModel ${modelAttributes}><root>
     <mxCell id="0"/>
     <mxCell id="1" parent="0"/>
     ${cells}
-  </root></mxGraphModel></diagram></mxfile>`;
+  </root></mxGraphModel>`;
+}
+
+/** Wrap a set of <mxCell> lines in a minimal valid .drawio document. */
+function doc(cells: string, modelAttributes = ""): string {
+  return `<mxfile><diagram name="Page-1">${graph(cells, modelAttributes)}</diagram></mxfile>`;
 }
 
 const vertex = (id: string, x: number, y: number, w = 80, h = 40, style = "", value = id) =>
@@ -475,8 +487,7 @@ describe("validateXml", () => {
     expect(examples.length).toBeGreaterThan(0);
     for (const name of examples) {
       const result = validateXml(readFileSync(resolve("example", name), "utf8"));
-      expect(result.errors, name).toEqual([]);
-      expect(result.warnings, name).toEqual([]);
+      expect.soft(result, name).toMatchObject({ complete: true, errors: [], warnings: [] });
     }
   });
 
@@ -486,5 +497,259 @@ describe("validateXml", () => {
 
     const empty = validateXml(`<mxfile><diagram name="Empty"/></mxfile>`);
     expect(empty.errors).toContain("page 'Empty': no <mxGraphModel>");
+  });
+});
+
+// View the existing functions through the planned signatures so these regressions can run before the fix.
+type Limits = Partial<Record<"maxBytes" | "maxPages" | "maxCellsPerPage" | "maxWork" | "maxDiagnostics", number>>;
+const validateWithLimits: (xml: string, limits: Limits) => ValidateResult = validateXml;
+const validateFileWithLimits: (path: string, limits: Limits) => Promise<ValidateResult> = validateFile;
+
+function expectIncomplete(result: ValidateResult, limit: "bytes" | "pages" | "cells" | "work" | "diagnostics") {
+  const diagnostics = [...result.errors, ...result.warnings, ...result.observations];
+  expect.soft({ ...result, explanation: diagnostics.join("\n") }).toMatchObject({
+    complete: false,
+    limit,
+    explanation: expect.stringMatching(/limit|budget|incomplete|exceed|stop|exhaust/i),
+  });
+  return diagnostics;
+}
+
+const twoPages = (first: string, second: string) =>
+  `<mxfile><diagram name="First">${first}</diagram><diagram name="Second">${second}</diagram></mxfile>`;
+
+const xmlAttribute = (value: unknown) => JSON.stringify(value).replaceAll('"', "&quot;");
+
+function timeline(attribute: "animation" | "drawmeMotion", data: unknown): string {
+  const nodes = Array.from({ length: 10 }, (_, n) => vertex(`n${n}`, n * 100, 0)).join("");
+  return doc(nodes).replace('<mxCell id="0"/>', `<mxCell id="0" ${attribute}="${xmlAttribute(data)}"/>`);
+}
+
+describe("validation budgets", () => {
+  it("caps UTF-8 bytes before parsing in-memory XML", () => {
+    const xml = doc(vertex("n", 20, 20, 80, 40, "", "résumé"));
+    expectIncomplete(validateWithLimits(xml, { maxBytes: Buffer.byteLength(xml) - 1 }), "bytes");
+    expect.soft(validateWithLimits(xml, { maxBytes: Buffer.byteLength(xml) })).toMatchObject({ complete: true, errors: [] });
+  });
+
+  it("passes the byte cap to file intake and refuses a nonregular input distinctly", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "drawme-validate-"));
+    try {
+      const input = join(dir, "graph.drawio");
+      const xml = doc(vertex("n", 20, 20));
+      await writeFile(input, xml);
+      vi.mocked(readFile).mockClear();
+      vi.mocked(open).mockClear();
+      expectIncomplete(await validateFileWithLimits(input, { maxBytes: Buffer.byteLength(xml) - 1 }), "bytes");
+      const directory = await validateFileWithLimits(dir, {});
+      expect.soft(directory.errors.join("\n")).toMatch(/not a regular file/i);
+      expect.soft(directory).not.toHaveProperty("limit", "bytes");
+      expect.soft(open).not.toHaveBeenCalled();
+      expect.soft(readFile).not.toHaveBeenCalled();
+      expect(await validateFileWithLimits(input, { maxBytes: Buffer.byteLength(xml) })).toMatchObject({ complete: true, errors: [] });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops admitting pages when the document page cap is reached", () => {
+    const second = graph('<mxCell id="late" parent="missing"/>');
+    const findings = expectIncomplete(validateWithLimits(twoPages(graph(""), second), { maxPages: 1 }), "pages");
+    expect(findings.join("\n")).not.toContain("'late'");
+  });
+
+  it("reports cells as the limiting stage of a single over-budget page", () => {
+    expectIncomplete(validateWithLimits(doc(vertex("a", 0, 0) + vertex("b", 100, 0)), { maxCellsPerPage: 1 }), "cells");
+  });
+
+  it("bounds overlap comparisons on a crowded page even with few findings", () => {
+    // Forty nonoverlapping siblings still have 780 candidate pairs in the legacy check.
+    const xml = doc(Array.from({ length: 40 }, (_, n) => vertex(`n${n}`, n * 90, 0)).join(""));
+    expect.soft(validateXml(xml)).toMatchObject({ errors: [], warnings: [] });
+    expectIncomplete(validateWithLimits(xml, { maxWork: 500, maxDiagnostics: 20 }), "work");
+  });
+
+  const nested = Array.from({ length: 45 }, (_, n) =>
+    vertex(`nested${n}`, 0, 0).replace('parent="1"', `parent="${n === 0 ? "1" : `nested${n - 1}`}"`),
+  ).join("");
+  it("admits ancestry for untargeted motion cells before starting stored analysis", () => {
+    const withoutMotion = doc(vertex("shallow", 200, 0) + nested);
+    const spec = xmlAttribute({ steps: [{ effect: "fadeIn", cells: ["shallow"] }] });
+    const xml = withoutMotion.replace('<mxCell id="0"/>', `<mxCell id="0" drawmeMotion="${spec}"/>`);
+    const analyze = vi.spyOn(motion, "analyzeStoredMotion");
+    try {
+      const stopped = validateWithLimits(xml, { maxWork: 700 });
+      expectIncomplete(stopped, "work");
+      expect.soft(stopped.errors.at(-1)).toMatch(/stored motion.*ancestry/);
+      expect.soft(analyze).not.toHaveBeenCalled();
+      analyze.mockClear();
+
+      expect.soft(validateXml(withoutMotion)).toMatchObject({ complete: true, errors: [] });
+      expect.soft(analyze).not.toHaveBeenCalled();
+
+      const admitted = validateXml(xml);
+      expect.soft(admitted).toMatchObject({ complete: true, errors: [] });
+      expect.soft(admitted.observations.join("\n")).toContain("stored motion has 1 step(s)");
+      expect(analyze).toHaveBeenCalledTimes(1);
+    } finally {
+      analyze.mockRestore();
+    }
+  });
+
+  const routed = (id: string, y: number) => {
+    const points = Array.from({ length: 36 }, (_, n) => `<mxPoint x="${100 + n * 10}" y="${y + 20}"/>`).join("");
+    return vertex(`${id}start`, 0, y) + vertex(`${id}end`, 500, y) +
+      `<mxCell id="${id}" edge="1" parent="1" source="${id}start" target="${id}end"><mxGeometry relative="1" as="geometry"><Array as="points">${points}</Array></mxGeometry></mxCell>`;
+  };
+  const nativeSteps = Array.from({ length: 160 }, (_, n) => ({
+    [n % 2 ? "fadeIn" : "fadeOut"]: { cells: ["*"], delay: 10 },
+  }));
+  const motionSteps = Array.from({ length: 160 }, () => ({
+    effect: "highlight", cells: Array.from({ length: 10 }, (_, n) => `n${n}`), duration: 10,
+  }));
+
+  it.each([
+    ["work across pages", `<mxfile>${`<diagram>${graph("")}</diagram>`.repeat(80)}</mxfile>`, 64],
+    ["DOM traversal/depth", doc("<item>".repeat(260) + "</item>".repeat(260)), 128],
+    ["ancestor walks", doc(nested), 500],
+    ["waypoints and route-segment comparisons", doc(routed("edgeA", 0) + routed("edgeB", 120)), 500],
+    ["native animation wildcard expansion", timeline("animation", { animation: { steps: nativeSteps } }), 500],
+    ["stored motion analysis", timeline("drawmeMotion", { steps: motionSteps }), 500],
+  ] as const)("charges %s to the shared work budget", (_stage, xml, maxWork) => {
+    expect.soft(validateXml(xml).errors).toEqual([]);
+    expectIncomplete(validateWithLimits(xml, { maxWork }), "work");
+  });
+
+  it.each([
+    ["sibling overlap comparisons", doc(Array.from({ length: 40 }, (_, n) => vertex(`n${n}`, n * 90, 0)).join("")), 900],
+    ["route segment pair comparisons", doc(routed("edgeA", 0) + routed("edgeB", 120)), 1000],
+  ] as const)("stops at %s rather than a later pass", (stage, xml, maxWork) => {
+    const stopped = validateWithLimits(xml, { maxWork });
+    expectIncomplete(stopped, "work");
+    expect(stopped.errors.at(-1)).toContain(`during ${stage}`);
+  });
+
+  it("caps all retained findings together across pages", () => {
+    const first = graph('<mxCell id=bad parent="missing"/>' + vertex("negative", -20, 0));
+    const second = graph(vertex("alsoNegative", -20, 0));
+    const findings = expectIncomplete(validateWithLimits(twoPages(first, second), { maxDiagnostics: 3 }), "diagnostics");
+    expect(findings.length).toBeLessThanOrEqual(3);
+  });
+
+  it("stops XML recovery at the diagnostic cap before encountering a fatal tail", () => {
+    const body = graph('<mxCell id=unquoted/>'.repeat(4));
+    const xml = `<mxfile><diagram>${body}</diagram><unclosed>`;
+    const findings = expectIncomplete(validateWithLimits(xml, { maxDiagnostics: 2 }), "diagnostics");
+    expect(findings.length).toBeLessThanOrEqual(2);
+  });
+});
+
+describe("validation structure", () => {
+  it("reports a recoverable unquoted attribute as an error while the quoted control is clean", () => {
+    const quoted = doc(vertex("sample", 0, 0));
+    expect.soft(validateXml(quoted).errors).toEqual([]);
+    expect(validateXml(quoted.replace('value="sample"', "value=sample")).errors.join("\n")).toMatch(/attribute|quote/i);
+  });
+
+  it.each([
+    ["missing root", "<mxGraphModel/>", [/root/i]],
+    ["self parent", graph('<mxCell id="self-cell" parent="self-cell"/>'), [/parent|cycle/i, /self-cell/]],
+    ["parent cycle", graph('<mxCell id="cycle-a" parent="cycle-b"/><mxCell id="cycle-b" parent="cycle-a"/>'), [/cycle/i, /cycle-a/, /cycle-b/]],
+  ] as const)("reports %s without rejecting an empty rooted graph", (_case, model, expected) => {
+    expect.soft(validateXml("<diagram><mxGraphModel><root/></mxGraphModel></diagram>").errors).toEqual([]);
+    const errors = validateXml(`<diagram>${model}</diagram>`).errors.join("\n");
+    for (const diagnostic of expected) expect.soft(errors).toMatch(diagnostic);
+  });
+
+  it("validates equivalent bare and wrapped models while still distinguishing compressed XML", () => {
+    const model = graph(vertex("bad", 0, 0, 0, 40));
+    const wrapped = validateXml(`<mxfile><diagram>${model}</diagram></mxfile>`);
+    expect.soft(wrapped.warnings.join("\n")).toContain("non-positive size");
+    const normalize = (result: ValidateResult) => ({
+      ...result,
+      errors: result.errors.map((item) => item.replace(/^page '[^']*': /, "")),
+      warnings: result.warnings.map((item) => item.replace(/^page '[^']*': /, "")),
+      observations: result.observations.map((item) => item.replace(/^page '[^']*': /, "")),
+    });
+    expect.soft(normalize(validateXml(model))).toEqual(normalize(wrapped));
+    expect(validateXml('<diagram name="Packed">compressed-data</diagram>').warnings.join("\n")).toMatch(/compressed.*skipped/i);
+  });
+});
+
+describe("validation readability", () => {
+  it("scores the finding, not route words in the page name, and keeps wrapper labels equivalent", () => {
+    const text = "Long enough to require wrapping for this narrow vertex";
+    const plainCell = vertex("tiny", -20, 0, 80, 40, "fontSize=8;", text);
+    const plain = validateXml(doc(plainCell));
+    const renamed = validateXml(doc(plainCell).replace("Page-1", "routes through"));
+    const inner = plainCell.replace('id="tiny" ', "").replace(`value="${text}" `, "");
+    const wrapped = validateXml(doc(`<UserObject id="tiny" label="${text}">${inner}</UserObject>`));
+    expect.soft(plain.warnings.join("\n")).toMatch(/very small explicit fontSize/);
+    expect.soft(plain.warnings.join("\n")).toMatch(/long label.*whiteSpace=wrap/);
+    expect.soft(wrapped.warnings).toEqual(plain.warnings);
+    expect(renamed.score).toEqual(plain.score);
+  });
+
+  it("uses signed normal displacement and the absolute offset for vertical route labels", () => {
+    const nodes = vertex("a", 80, 0) + vertex("b", 80, 400) + vertex("victim", 210, 260, 70, 60);
+    const labeled = (y: number, offset = "") =>
+      `<mxCell id="link" edge="1" parent="1" source="a" target="b" value="DATA" style="exitX=0.5;exitY=1;entryX=0.5;entryY=0;"><mxGeometry relative="1" y="${y}" as="geometry"><Array as="points"><mxPoint x="120" y="220"/></Array>${offset}</mxGeometry></mxCell>`;
+    const onLine = /'link' label sits directly on its line/;
+    const hitsVertex = /label 'link'.*overlaps vertex 'victim'/;
+    const warningsFor = (y: number, offset = "") => validateXml(doc(nodes + labeled(y, offset))).warnings.join("\n");
+    const shiftDown = '<mxPoint as="offset" x="0" y="70"/>';
+    expect.soft(warningsFor(0)).toMatch(onLine);
+    expect.soft(warningsFor(125)).not.toMatch(onLine);
+    expect.soft(warningsFor(125)).not.toMatch(hitsVertex);
+    expect.soft(warningsFor(-125, shiftDown)).not.toMatch(hitsVertex);
+    expect.soft(warningsFor(125, shiftDown)).toMatch(hitsVertex);
+    expect(warningsFor(125, '<mxPoint as="offset" x="-125" y="0"/>')).toMatch(onLine);
+  });
+});
+
+describe("validation stop boundaries", () => {
+  it("refuses dense XML before DOM construction without counting tag-like comment text", () => {
+    const comment = `<!--${"<item>".repeat(200)}-->`;
+    const clean = validateXml(doc(comment), { maxWork: 100 });
+    expect(clean).toMatchObject({ complete: true, errors: [] });
+
+    const dense = `<mxfile>${"<item/>".repeat(200)}<unclosed>`;
+    const stopped = validateXml(dense, { maxWork: 100 });
+    expect(stopped).toMatchObject({ complete: false, limit: "work" });
+    expect(stopped.errors.join("\n")).toMatch(/XML markup admission/);
+  });
+
+  it("bounds DOM depth even when the parser markup admission check passes", () => {
+    const xml = doc("<item>".repeat(260) + "</item>".repeat(260));
+    const stopped = validateXml(xml, { maxWork: 300 });
+    expect(stopped).toMatchObject({ complete: false, limit: "work" });
+    expect(stopped.errors.join("\n")).toMatch(/DOM traversal/);
+  });
+
+  it("shares the work allowance between admitted pages and retains completed page findings", () => {
+    const model = graph("");
+    expect(validateXml(model, { maxWork: 70 }).complete).toBe(true);
+    const stopped = validateXml(twoPages(model, model), { maxWork: 70 });
+    expect(stopped).toMatchObject({ complete: false, limit: "work" });
+    expect(stopped.observations).toEqual([expect.stringContaining("page 'First':")]);
+  });
+
+  it.each(["animation", "drawmeMotion"] as const)("keeps only admitted diagnostics from %s under the same cap", (attribute) => {
+    const steps = ["missing-first", "missing-second", "missing-third"].map((id) => attribute === "animation"
+      ? { fadeIn: { cells: [id] } }
+      : { effect: "fadeIn", cells: [id] });
+    const xml = timeline(attribute, { steps }).replace('<mxGeometry x="0"', '<mxGeometry x="-20"');
+    const stopped = validateXml(xml, { maxDiagnostics: 3 });
+    const findings = expectIncomplete(stopped, "diagnostics");
+    expect(stopped.warnings).toEqual([expect.stringContaining("'n0' negative position")]);
+    expect(stopped.errors).toEqual([expect.stringContaining("missing-first"), expect.stringContaining("Validation incomplete")]);
+    expect(findings).toHaveLength(3);
+  });
+
+  it("bounds diagnostic text while retaining the parser failure context", () => {
+    const xml = doc(`<mxCell id=${"x".repeat(10000)}/>`);
+    const [diagnostic] = validateXml(xml).errors;
+    expect(diagnostic).toMatch(/malformed XML:.*attribute/);
+    expect(diagnostic.length).toBeLessThanOrEqual(1024);
   });
 });

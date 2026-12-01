@@ -5,8 +5,10 @@
  */
 import { readFile, writeFile } from "node:fs/promises";
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
-import { type DomEl, attr, childrenByTag, elemChildren, firstByTag } from "./dom";
+import { readDiagramXml } from "./diagram-files";
+import { type DomEl, attr, childrenByTag, elemChildren, firstByTag, graphModel } from "./dom";
 import { collectCells } from "./geometry";
+import { cssString, walkElements } from "./svg-helpers";
 
 const PORTABLE_ACTIONS = new Set(["opacity", "show", "hide", "toggle", "fadeIn", "fadeOut", "fadeTo"]);
 const DRAWIO_ONLY_ACTIONS = new Set([
@@ -31,6 +33,8 @@ const DEFAULT_FADE_DURATION_MS = 1000;
 const INSTANT_EPSILON_MS = 0.01;
 
 type JsonObject = Record<string, unknown>;
+type AnimationSeverity = "errors" | "warnings" | "observations";
+type AnimationFinding = (severity: AnimationSeverity, render: () => string) => void;
 
 export interface NativeAnimationSequence {
   enabled: boolean;
@@ -66,7 +70,7 @@ interface OpacityPoint {
 interface CompiledTimeline {
   css: string;
   durationMs: number;
-  animatedCellIds: string[];
+  requiredCellIds: string[];
 }
 
 function isObject(value: unknown): value is JsonObject {
@@ -86,22 +90,6 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-/** Quote an arbitrary draw.io cell id as a CSS attribute-selector string. */
-function cssString(value: string): string {
-  let escaped = '"';
-  for (const char of value) {
-    const code = char.codePointAt(0)!;
-    if (char === '"' || char === "\\") escaped += `\\${char}`;
-    else if (code <= 0x1f || code === 0x7f) escaped += `\\${code.toString(16)} `;
-    else escaped += char;
-  }
-  return `${escaped}"`;
-}
-
-function pageModel(diagram: DomEl): DomEl | null {
-  return firstByTag(diagram, "mxGraphModel");
-}
-
 function animationAttribute(model: DomEl): string | null {
   const root = firstByTag(model, "root");
   if (!root) return null;
@@ -116,10 +104,10 @@ function animationAttribute(model: DomEl): string | null {
   return null;
 }
 
-function parseSequence(raw: string | null, errors: string[], warnings: string[]): NativeAnimationSequence | null {
+function parseSequence(raw: string | null, find: AnimationFinding): NativeAnimationSequence | null {
   if (raw === null || raw.trim() === "") return null;
   if (!raw.trimStart().startsWith("{")) {
-    warnings.push("legacy text page animations cannot be compiled to standalone animated SVG; save the animation as JSON");
+    find("warnings", () => "legacy text page animations cannot be compiled to standalone animated SVG; save the animation as JSON");
     return null;
   }
 
@@ -127,27 +115,27 @@ function parseSequence(raw: string | null, errors: string[], warnings: string[])
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    errors.push(`page animation contains malformed JSON: ${(error as Error).message}`);
+    find("errors", () => `page animation contains malformed JSON: ${(error as Error).message}`);
     return null;
   }
 
   if (!isObject(parsed)) {
-    errors.push("page animation JSON must be an object");
+    find("errors", () => "page animation JSON must be an object");
     return null;
   }
   const value = isObject(parsed.animation) ? parsed.animation : parsed;
   if (!Array.isArray(value.steps)) {
-    errors.push("page animation JSON must contain a steps array");
+    find("errors", () => "page animation JSON must contain a steps array");
     return null;
   }
   if (value.enabled !== undefined && typeof value.enabled !== "boolean") {
-    errors.push("page animation enabled must be a boolean");
+    find("errors", () => "page animation enabled must be a boolean");
   }
   if (value.loop !== undefined && typeof value.loop !== "boolean") {
-    errors.push("page animation loop must be a boolean");
+    find("errors", () => "page animation loop must be a boolean");
   }
 
-  const steps = parseSequenceSteps(value.steps, errors);
+  const steps = parseSequenceSteps(value.steps, find);
   return {
     enabled: value.enabled === undefined ? true : value.enabled === true,
     loop: value.loop === undefined ? true : value.loop === true,
@@ -155,10 +143,10 @@ function parseSequence(raw: string | null, errors: string[], warnings: string[])
   };
 }
 
-function parseSequenceSteps(raw: unknown[], errors: string[]): JsonObject[] {
+function parseSequenceSteps(raw: unknown[], find: AnimationFinding): JsonObject[] {
   const steps: JsonObject[] = [];
   raw.forEach((step, index) => {
-    if (!isObject(step)) errors.push(`page animation step ${index + 1} must be an object`);
+    if (!isObject(step)) find("errors", () => `page animation step ${index + 1} must be an object`);
     else steps.push(step);
   });
   return steps;
@@ -176,38 +164,38 @@ function collectCellData(cells: DomEl[]): { byId: Map<string, DomEl>; animatable
   return { byId, animatable };
 }
 
-function validateFlowAnimations(cells: DomEl[], errors: string[], flowEdgeIds: string[]): void {
+function validateFlowAnimations(cells: DomEl[], find: AnimationFinding, flowEdgeIds: string[]): void {
   for (const cell of cells) {
     const style = styleMap(attr(cell, "style"));
     const flow = style.get("flowAnimation");
     const id = attr(cell, "id") ?? "?";
     if (flow !== undefined && flow !== "0" && flow !== "1") {
-      errors.push(`cell '${id}' has invalid flowAnimation '${flow}' (expected 0 or 1)`);
+      find("errors", () => `cell '${id}' has invalid flowAnimation '${flow}' (expected 0 or 1)`);
       continue;
     }
     if (flow !== "1") continue;
     if (cell.getAttribute("edge") !== "1") {
-      errors.push(`cell '${id}' uses flowAnimation=1 but is not an edge`);
+      find("errors", () => `cell '${id}' uses flowAnimation=1 but is not an edge`);
       continue;
     }
     flowEdgeIds.push(id);
 
-    validateFlowStyle(style, id, errors);
+    validateFlowStyle(style, id, find);
   }
 }
 
-function validateFlowStyle(style: Map<string, string>, id: string, errors: string[]): void {
+function validateFlowStyle(style: Map<string, string>, id: string, find: AnimationFinding): void {
   const duration = style.get("flowAnimationDuration");
   if (duration !== undefined && (Number(duration) <= 0 || !Number.isFinite(Number(duration)))) {
-    errors.push(`edge '${id}' has invalid flowAnimationDuration '${duration}' (expected a positive millisecond value)`);
+    find("errors", () => `edge '${id}' has invalid flowAnimationDuration '${duration}' (expected a positive millisecond value)`);
   }
   const direction = style.get("flowAnimationDirection");
   if (direction !== undefined && !FLOW_DIRECTIONS.has(direction)) {
-    errors.push(`edge '${id}' has invalid flowAnimationDirection '${direction}'`);
+    find("errors", () => `edge '${id}' has invalid flowAnimationDirection '${direction}'`);
   }
   const timing = style.get("flowAnimationTimingFunction");
   if (timing !== undefined && !FLOW_TIMINGS.has(timing)) {
-    errors.push(`edge '${id}' has invalid flowAnimationTimingFunction '${timing}'`);
+    find("errors", () => `edge '${id}' has invalid flowAnimationTimingFunction '${timing}'`);
   }
 }
 
@@ -217,16 +205,15 @@ function selectorIds(
   action: string,
   cells: Map<string, DomEl>,
   animatable: string[],
-  errors: string[],
-  warnings: string[],
+  find: AnimationFinding,
 ): string[] {
   if (params.layers !== undefined || params.tags !== undefined) {
-    warnings.push(
+    find("warnings", () =>
       `page animation step ${stepNumber} action '${action}' uses layer/tag selectors, which standalone animated SVG does not support`,
     );
   }
   if (!Array.isArray(params.cells)) {
-    errors.push(`page animation step ${stepNumber} action '${action}' must provide a cells array`);
+    find("errors", () => `page animation step ${stepNumber} action '${action}' must provide a cells array`);
     return [];
   }
 
@@ -234,28 +221,28 @@ function selectorIds(
   const animatableIds = new Set(animatable);
   for (const cellId of params.cells) {
     if (typeof cellId !== "string") {
-      errors.push(`page animation step ${stepNumber} action '${action}' has a non-string cell id`);
+      find("errors", () => `page animation step ${stepNumber} action '${action}' has a non-string cell id`);
       continue;
     }
     if (cellId === "*") {
       for (const id of animatable) requested.add(id);
     } else if (!cells.has(cellId)) {
-      errors.push(`page animation step ${stepNumber} action '${action}' references missing cell '${cellId}'`);
+      find("errors", () => `page animation step ${stepNumber} action '${action}' references missing cell '${cellId}'`);
     } else if (!animatableIds.has(cellId)) {
-      errors.push(`page animation step ${stepNumber} action '${action}' references non-animatable cell '${cellId}'`);
+      find("errors", () => `page animation step ${stepNumber} action '${action}' references non-animatable cell '${cellId}'`);
     } else {
       requested.add(cellId);
     }
   }
 
-  excludeSelectorIds(params.excludeCells, requested, stepNumber, action, errors);
+  excludeSelectorIds(params.excludeCells, requested, stepNumber, action, find);
   return [...requested];
 }
 
-function excludeSelectorIds(raw: unknown, requested: Set<string>, stepNumber: number, action: string, errors: string[]): void {
+function excludeSelectorIds(raw: unknown, requested: Set<string>, stepNumber: number, action: string, find: AnimationFinding): void {
   if (raw === undefined) return;
   if (!Array.isArray(raw) || raw.some((id) => typeof id !== "string")) {
-    errors.push(`page animation step ${stepNumber} action '${action}' has an invalid excludeCells array`);
+    find("errors", () => `page animation step ${stepNumber} action '${action}' has an invalid excludeCells array`);
     return;
   }
   for (const id of raw as string[]) {
@@ -264,17 +251,17 @@ function excludeSelectorIds(raw: unknown, requested: Set<string>, stepNumber: nu
   }
 }
 
-function validateActionParameters(action: string, params: JsonObject, stepNumber: number, errors: string[]): void {
+function validateActionParameters(action: string, params: JsonObject, stepNumber: number, find: AnimationFinding): void {
   if (action === "opacity" || action === "fadeTo") {
     const value = finiteNumber(params.value);
     if (value === null || value < 0 || value > 1) {
-      errors.push(`page animation step ${stepNumber} action '${action}' needs value between 0 and 1`);
+      find("errors", () => `page animation step ${stepNumber} action '${action}' needs value between 0 and 1`);
     }
   }
   if (action.startsWith("fade") && params.delay !== undefined) {
     const delay = finiteNumber(params.delay);
     if (delay === null || delay < 0) {
-      errors.push(`page animation step ${stepNumber} action '${action}' has an invalid delay`);
+      find("errors", () => `page animation step ${stepNumber} action '${action}' has an invalid delay`);
     }
   }
 }
@@ -283,90 +270,86 @@ function validateSequence(
   sequence: NativeAnimationSequence,
   cells: Map<string, DomEl>,
   animatable: string[],
-  errors: string[],
-  warnings: string[],
+  find: AnimationFinding,
 ): void {
-  if (sequence.enabled && sequence.steps.length === 0) errors.push("enabled page animation must contain at least one step");
+  if (sequence.enabled && sequence.steps.length === 0) find("errors", () => "enabled page animation must contain at least one step");
   let hasPortableVisualAction = false;
   for (let index = 0; index < sequence.steps.length; index++) {
     const step = sequence.steps[index];
     const stepNumber = index + 1;
     if (step.immediate !== undefined && typeof step.immediate !== "boolean") {
-      errors.push(`page animation step ${stepNumber} immediate must be a boolean`);
+      find("errors", () => `page animation step ${stepNumber} immediate must be a boolean`);
     }
 
     const actions = Object.keys(step).filter((key) => key !== "immediate");
-    if (actions.length === 0) errors.push(`page animation step ${stepNumber} has no action`);
+    if (actions.length === 0) find("errors", () => `page animation step ${stepNumber} has no action`);
     for (const action of actions) {
-      const portable = validateSequenceAction(action, step[action], stepNumber, cells, animatable, errors, warnings);
+      const portable = validateSequenceAction(action, step[action], stepNumber, cells, animatable, find);
       hasPortableVisualAction ||= portable;
     }
   }
   if (sequence.enabled && sequence.steps.length > 0 && !hasPortableVisualAction) {
-    errors.push("enabled page animation must contain at least one portable visual action");
+    find("errors", () => "enabled page animation must contain at least one portable visual action");
   }
 }
 
 function validateSequenceAction(
   action: string, raw: unknown, stepNumber: number, cells: Map<string, DomEl>,
-  animatable: string[], errors: string[], warnings: string[],
+  animatable: string[], find: AnimationFinding,
 ): boolean {
   if (action === "wait") {
     const delay = finiteNumber(raw);
-    if (delay === null || delay < 0) errors.push(`page animation step ${stepNumber} wait must be a non-negative number`);
+    if (delay === null || delay < 0) find("errors", () => `page animation step ${stepNumber} wait must be a non-negative number`);
     return false;
   }
   if (DRAWIO_ONLY_ACTIONS.has(action) || !PORTABLE_ACTIONS.has(action)) {
-    warnings.push(`page animation step ${stepNumber} action '${action}' is not supported in standalone animated SVG`);
+    find("warnings", () => `page animation step ${stepNumber} action '${action}' is not supported in standalone animated SVG`);
     return false;
   }
   if (!isObject(raw)) {
-    errors.push(`page animation step ${stepNumber} action '${action}' must be an object`);
+    find("errors", () => `page animation step ${stepNumber} action '${action}' must be an object`);
     return true;
   }
-  selectorIds(raw, stepNumber, action, cells, animatable, errors, warnings);
-  validateActionParameters(action, raw, stepNumber, errors);
+  selectorIds(raw, stepNumber, action, cells, animatable, find);
+  validateActionParameters(action, raw, stepNumber, find);
   return true;
 }
 
-export function analyzeAnimationPage(diagram: DomEl): PageAnimationAnalysis {
+/** A supplied sink receives lazy findings synchronously, instead of accumulating them in the result. */
+export function analyzeAnimationPage(diagram: DomEl, emit?: AnimationFinding): PageAnimationAnalysis {
   const pageName = attr(diagram, "name") ?? "?";
-  const errors: string[] = [];
-  const warnings: string[] = [];
-  const observations: string[] = [];
-  const model = pageModel(diagram);
+  const findings: Record<AnimationSeverity, string[]> = { errors: [], warnings: [], observations: [] };
+  const find: AnimationFinding = emit ?? ((severity, render) => { findings[severity].push(render()); });
+  const model = graphModel(diagram);
   if (!model) {
-    errors.push("compressed or missing page model cannot be inspected for animation");
+    find("errors", () => "compressed or missing page model cannot be inspected for animation");
     return {
       pageName,
       flowEdgeIds: [],
       sequence: null,
       cells: new Map(),
       animatableCellIds: [],
-      errors,
-      warnings,
-      observations,
+      ...findings,
     };
   }
 
   const cells = collectCells(firstByTag(model, "root"));
   const { byId, animatable } = collectCellData(cells);
   const flowEdgeIds: string[] = [];
-  validateFlowAnimations(cells, errors, flowEdgeIds);
-  const sequence = parseSequence(animationAttribute(model), errors, warnings);
-  if (sequence) validateSequence(sequence, byId, animatable, errors, warnings);
+  validateFlowAnimations(cells, find, flowEdgeIds);
+  const sequence = parseSequence(animationAttribute(model), find);
+  if (sequence) validateSequence(sequence, byId, animatable, find);
 
   if (flowEdgeIds.length > 0) {
-    const connectorIds = flowEdgeIds.map((id) => "'" + id + "'").join(", ");
-    observations.push(
-      `${flowEdgeIds.length} connector(s) use persistent flow animation; SVG preserves it, static formats do not: ${connectorIds}`,
-    );
+    find("observations", () => {
+      const connectorIds = flowEdgeIds.map((id) => "'" + id + "'").join(", ");
+      return `${flowEdgeIds.length} connector(s) use persistent flow animation; SVG preserves it, static formats do not: ${connectorIds}`;
+    });
   }
   if (sequence) {
-    observations.push(
-      sequence.enabled
-        ? `page animation contains ${sequence.steps.length} step(s); standalone animated SVG supports visibility, opacity, fade, and wait actions`
-        : `page animation contains ${sequence.steps.length} step(s) but autoplay is disabled`,
+    find("observations", () => sequence.enabled
+      ? `page animation contains ${sequence.steps.length} step(s); standalone animated SVG supports visibility, opacity, fade, and wait actions`
+      : `page animation contains ${sequence.steps.length} step(s) but autoplay is disabled`,
     );
   }
 
@@ -376,13 +359,11 @@ export function analyzeAnimationPage(diagram: DomEl): PageAnimationAnalysis {
     sequence,
     cells: byId,
     animatableCellIds: animatable,
-    errors,
-    warnings,
-    observations,
+    ...findings,
   };
 }
 
-export function analyzeDrawioAnimation(xml: string, pageIndex = 1): PageAnimationAnalysis {
+function selectAnimationPage(xml: string, pageIndex: number): DomEl {
   if (!Number.isInteger(pageIndex) || pageIndex < 1) throw new Error("pageIndex must be a positive 1-based integer");
   const doc = new DOMParser().parseFromString(xml, "text/xml");
   const root = doc.documentElement as unknown as DomEl | null;
@@ -391,7 +372,11 @@ export function analyzeDrawioAnimation(xml: string, pageIndex = 1): PageAnimatio
   const pages = pageList.length > 0 ? pageList : [root];
   const page = pages[pageIndex - 1];
   if (!page) throw new Error(`pageIndex ${pageIndex} is out of range (diagram has ${pages.length} page(s))`);
-  return analyzeAnimationPage(page);
+  return page;
+}
+
+export function analyzeDrawioAnimation(xml: string, pageIndex = 1): PageAnimationAnalysis {
+  return analyzeAnimationPage(selectAnimationPage(xml, pageIndex));
 }
 
 function actionDuration(action: string, value: unknown): number {
@@ -434,13 +419,10 @@ function compileOpacityTimeline(analysis: PageAnimationAnalysis): CompiledTimeli
   const sequence = analysis.sequence;
   if (!sequence?.enabled || sequence.steps.length === 0) return null;
 
-  const states = new Map<string, number>();
+  const authoredOpacity = new Map(analysis.animatableCellIds.map((id) => [id, baseOpacity(analysis.cells.get(id)!)]));
+  const states = new Map(authoredOpacity);
   const tracks = new Map<string, OpacityPoint[]>();
-  for (const id of analysis.animatableCellIds) {
-    const value = baseOpacity(analysis.cells.get(id)!);
-    states.set(id, value);
-    tracks.set(id, [{ time: 0, value }]);
-  }
+  for (const [id, value] of authoredOpacity) tracks.set(id, [{ time: 0, value }]);
 
   let time = 0;
   for (let index = 0; index < sequence.steps.length; ) {
@@ -451,10 +433,20 @@ function compileOpacityTimeline(analysis: PageAnimationAnalysis): CompiledTimeli
   }
 
   const durationMs = Math.max(1, time);
-  const animated = [...tracks.entries()].filter(([, points]) => {
-    const values = new Set(points.map((point) => point.value));
-    return values.size > 1;
-  });
+  const animated: [string, OpacityPoint[]][] = [];
+  const initialRules: string[] = [];
+  const requiredCellIds: string[] = [];
+  for (const [id, points] of tracks) {
+    const initial = points[0].value;
+    if (points.some((point) => point.value !== initial)) {
+      animated.push([id, points]);
+      requiredCellIds.push(id);
+    } else if (initial !== authoredOpacity.get(id)) {
+      initialRules.push(`  g[data-cell-id=${cssString(id)}] { opacity: ${initial} !important; }`);
+      // A group omitted by draw.io is already hidden, but cannot be shown.
+      if (initial > 0) requiredCellIds.push(id);
+    }
+  }
   if (animated.length === 0) throw new Error("page animation has no visible opacity change to compile");
 
   const reducedMotionRules: string[] = [];
@@ -466,7 +458,7 @@ function compileOpacityTimeline(analysis: PageAnimationAnalysis): CompiledTimeli
     const name = `drawme-opacity-${index + 1}`;
     const selector = `g[data-cell-id=${cssString(id)}]`;
     reducedMotionRules.push(
-      `  ${selector} { animation: none !important; opacity: ${baseOpacity(analysis.cells.get(id)!)} !important; }`,
+      `  ${selector} { animation: none !important; opacity: ${authoredOpacity.get(id)} !important; }`,
     );
     const keyframes = points
       .map((point) => `  ${((point.time / durationMs) * 100).toFixed(9)}% { opacity: ${point.value}; }`)
@@ -476,10 +468,13 @@ function compileOpacityTimeline(analysis: PageAnimationAnalysis): CompiledTimeli
       `${selector} { animation: ${name} ${durationMs}ms ease-in-out 0ms ${sequence.loop ? "infinite" : "1"} normal forwards; }`,
     );
   }
+  // Initial overrides last throughout playback, but leave the rendered static
+  // appearance untouched under reduced motion (including inline opacity).
+  if (initialRules.length > 0) rules.push(`@media not all and (prefers-reduced-motion: reduce) {\n${initialRules.join("\n")}\n}`);
   rules.push(
     `@media (prefers-reduced-motion: reduce) {\n${reducedMotionRules.join("\n")}\n  g[data-cell-id] * { animation: none !important; }\n}`,
   );
-  return { css: rules.join("\n"), durationMs, animatedCellIds: animated.map(([id]) => id) };
+  return { css: rules.join("\n"), durationMs, requiredCellIds };
 }
 
 function opacityEndpoints(action: string, params: JsonObject, current: number): [number, number] {
@@ -537,12 +532,6 @@ function compileOpacityBatch(
   return duration;
 }
 
-function walkElements(root: DomEl): DomEl[] {
-  const elements: DomEl[] = [root];
-  for (const child of elemChildren(root)) elements.push(...walkElements(child));
-  return elements;
-}
-
 function hasAnimatedPath(root: DomEl): boolean {
   return walkElements(root).some((element) => {
     if (element.tagName !== "path") return false;
@@ -564,7 +553,7 @@ export function verifyFlowGroups(ids: string[], groups: Map<string, DomEl>): voi
 
 function verifyTimelineGroups(timeline: CompiledTimeline | null, groups: Map<string, DomEl>): void {
   if (!timeline) return;
-  const missing = timeline.animatedCellIds.filter((id) => !groups.has(id));
+  const missing = timeline.requiredCellIds.filter((id) => !groups.has(id));
   if (missing.length > 0) {
     throw new Error(
       `SVG is missing page-animation cell group(s): ${missing.join(", ")}; do not use visible=0 for cells revealed by an animation`,
@@ -577,8 +566,8 @@ export async function enhanceAnimatedSvg(
   output: string,
   pageIndex = 1,
 ): Promise<AnimatedSvgSummary> {
-  const source = await readFile(input, "utf8");
-  const analysis = analyzeDrawioAnimation(source, pageIndex);
+  const page = selectAnimationPage(await readDiagramXml(input), pageIndex);
+  const analysis = analyzeAnimationPage(page);
   const blockers = [
     ...analysis.errors,
     ...(analysis.sequence?.enabled === false ? [] : analysis.warnings),
@@ -586,6 +575,13 @@ export async function enhanceAnimatedSvg(
   if (blockers.length > 0) throw new Error(blockers.join("; "));
   const activeSequence = analysis.sequence?.enabled === true && analysis.sequence.steps.length > 0;
   if (analysis.flowEdgeIds.length === 0 && !activeSequence) {
+    // Stored motion uses the native flow verifier, so defer access to its
+    // storage reader to the error path instead of creating a static cycle.
+    const { readStoredMotion } = await import("./motion");
+    const model = graphModel(page);
+    if (model && readStoredMotion(model)?.trim()) {
+      throw new Error("the selected page has stored DrawMe motion, not an enabled native sequence or flow; use drawio_animate with input and omit steps to reuse it");
+    }
     throw new Error("the selected page has no enabled page sequence or connector with flowAnimation=1");
   }
 

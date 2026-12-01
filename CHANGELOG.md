@@ -6,11 +6,15 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- Explicit raster sizes are now subject to the 6,000,000-pixel budget, including the border. `drawio_export` exposes `width` only; `height` is internal. See the [export reference](docs/reference.md#drawio_export) for format-specific sizing.
+
 ## [0.1.11] - 2026-11-09
 
 ### Fixed
 
-- Final PNG/JPG exports use the selected page's content width and height to lower the raster scale when needed, targeting a six-million-pixel budget to avoid draw.io `UnknownVizError` failures. Explicit width and height requests remain unchanged.
+- Final PNG/JPG exports use the selected page's content width and height to lower the raster scale when needed, targeting a six-million-pixel budget to avoid draw.io `UnknownVizError` failures. That release left explicit sizing requests unchanged; only width was exposed by the registered tool.
 
 ## [0.1.10] - 2026-10-27
 

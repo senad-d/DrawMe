@@ -4,8 +4,8 @@
  * see the notice beside it). Resolves a keyword query such as "aws lambda" or
  * "uml actor" to the real palette style instead of a guess.
  *
- * Uses a tag map with exact + Soundex matching, strict AND first, a scored OR
- * fallback, and a verbatim-title tiebreaker.
+ * Gives exact alphanumeric titles priority, then uses a tag map with exact +
+ * Soundex matching, strict AND first, a scored OR fallback, and title tiebreakers.
  */
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
@@ -85,16 +85,15 @@ function buildTagMap(shapes: Shape[]): Map<string, Set<number>> {
   return tagMap;
 }
 
-function splitCompound(token: string): string[] {
-  const spaced = token
-    .replace(/([a-z])([A-Z])/g, "$1 $2")
-    .replace(/([a-zA-Z])(\d)/g, "$1 $2")
-    .replace(/(\d)([a-zA-Z])/g, "$1 $2");
-  return spaced
-    .trim()
+function splitCompound(token: string, tagMap: Map<string, Set<number>>): string[] {
+  const whole = token.toLowerCase();
+  // Known identifiers such as 1Click and 10GbE are single searchable tags.
+  if (/\d/.test(whole) && tagMap.has(whole)) return [whole];
+  return token
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
     .toLowerCase()
-    .split(/\s+/)
-    .filter((p) => p.length >= 2);
+    .split(" ");
 }
 
 interface TermMatch {
@@ -118,19 +117,11 @@ function pickTerms(subs: string[], raw: string): string[] {
   return raw.length >= 2 ? [raw] : [];
 }
 
-/** Tokenize the query into unique search terms (compound-split, deduped, order-preserving). */
-function parseTerms(query: string): string[] {
-  const terms: string[] = [];
-  const seen = new Set<string>();
-  for (const raw of query.toLowerCase().split(/\s+/).filter(Boolean)) {
-    for (const t of pickTerms(splitCompound(raw), raw)) {
-      if (!seen.has(t)) {
-        seen.add(t);
-        terms.push(t);
-      }
-    }
-  }
-  return terms;
+/** Keep the full compound-split phrase as well as the distinct search terms. */
+function parseTerms(words: string[], tagMap: Map<string, Set<number>>): { terms: string[]; phrase: string } {
+  const parts = words.map((word) => splitCompound(word, tagMap));
+  const terms = parts.flatMap((subTerms, i) => pickTerms(subTerms.filter((t) => t.length >= 2), words[i].toLowerCase()));
+  return { terms: [...new Set(terms)], phrase: parts.flat().join(" ") };
 }
 
 /** Strict AND across all terms (exact ∪ phonetic per term). Null when there are no terms. */
@@ -160,8 +151,8 @@ function scoreMatches(termMatches: TermMatch[], pool: Set<number> | null): Map<n
   return scores;
 }
 
-/** Rank scored shapes: by score, then verbatim-title hits, then title, then index. */
-function rankMatches(scores: Map<number, number>, shapes: Shape[], terms: string[], limit: number): ShapeMatch[] {
+/** Rank exact alphanumeric titles first, then use the existing tag-score ordering. */
+function rankMatches(scores: Map<number, number>, shapes: Shape[], terms: string[], exactTitles: Set<number>, limit: number): ShapeMatch[] {
   const termSet = new Set(terms);
   const titleHits = (idx: number): number => {
     const toks = new Set(shapes[idx].title.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
@@ -170,7 +161,8 @@ function rankMatches(scores: Map<number, number>, shapes: Shape[], terms: string
     return n;
   };
 
-  const ranked = [...scores.keys()].sort((a, b) => {
+  const ranked = [...new Set([...scores.keys(), ...exactTitles])].sort((a, b) => {
+    if (exactTitles.has(a) !== exactTitles.has(b)) return exactTitles.has(a) ? -1 : 1;
     const ds = (scores.get(b) ?? 0) - (scores.get(a) ?? 0);
     if (ds !== 0) return ds;
     const dh = titleHits(b) - titleHits(a);
@@ -185,15 +177,22 @@ function rankMatches(scores: Map<number, number>, shapes: Shape[], terms: string
 }
 
 function search(shapes: Shape[], tagMap: Map<string, Set<number>>, query: string, limit: number): ShapeMatch[] {
-  if (!query) return [];
-  const terms = parseTerms(query);
-  if (!terms.length) return [];
+  const words = query.trim().split(/\s+/);
+  const { terms, phrase } = parseTerms(words, tagMap);
+  const verbatim = words.join(" ").toLowerCase();
+  const exactTitles = new Set<number>();
+  if (/[a-z]/.test(verbatim) && /\d/.test(verbatim)) {
+    shapes.forEach(({ title }, i) => {
+      const normalized = title.trim().toLowerCase().replace(/\s+/g, " ");
+      if (normalized === verbatim || normalized === phrase) exactTitles.add(i);
+    });
+  }
 
   const termMatches = terms.map((t) => matchTerm(tagMap, t));
   const andSet = intersectAll(termMatches);
   const pool = andSet?.size ? andSet : null; // AND results if any, else OR across all terms
   const scores = scoreMatches(termMatches, pool);
-  return rankMatches(scores, shapes, terms, limit);
+  return rankMatches(scores, shapes, terms, exactTitles, limit);
 }
 
 const INDEX_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "..", "assets", "data", "shape-index.json.gz");
@@ -208,8 +207,10 @@ function load(): { shapes: Shape[]; tagMap: Map<string, Set<number>> } {
   return { shapes: cachedShapes, tagMap: cachedTagMap };
 }
 
-/** Search the bundled shape index; returns up to `limit` matches ranked by relevance. */
+/** Search the bundled shape index; `limit` must be a nonnegative integer. */
 export function searchShapes(query: string, limit = 10): ShapeMatch[] {
+  if (!Number.isInteger(limit) || limit < 0) throw new RangeError("Shape search limit must be a nonnegative integer.");
+  if (limit === 0) return [];
   const { shapes, tagMap } = load();
   return search(shapes, tagMap, query, limit);
 }

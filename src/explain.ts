@@ -4,10 +4,11 @@
  * them (edge labels become the relation verb), and a per-page breakdown for
  * multi-page files. Handy for a README/PR summary or a text-only read-back.
  */
-import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { DOMParser } from "@xmldom/xmldom";
-import { type DomEl, attr, childrenByTag, elemChildren, firstByTag } from "./dom";
+import { readDiagramXml } from "./diagram-files";
+import { type DomEl, attr, childrenByTag, firstByTag, graphModel } from "./dom";
+import { collectCells, isEdgeLabel } from "./geometry";
 
 // style fragment -> human noun. First match wins; order matters (specific first).
 const SHAPE_TYPES: [string, string][] = [
@@ -26,17 +27,16 @@ const SHAPE_TYPES: [string, string][] = [
   ["shape=hexagon", "queue"],
 ];
 
-/** Decode the HTML entities draw.io may leave in a doubly-encoded label. */
-function decodeEntities(s: string): string {
-  return s
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(Number.parseInt(h, 16)))
-    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number.parseInt(d, 10)))
-    .replaceAll("&quot;", '"')
-    .replaceAll("&apos;", "'")
-    .replaceAll("&lt;", "<")
-    .replaceAll("&gt;", ">")
-    .replaceAll("&nbsp;", " ")
-    .replaceAll("&amp;", "&");
+const NAMED_ENTITIES: Record<string, string> = { quot: '"', apos: "'", lt: "<", gt: ">", nbsp: " ", amp: "&" };
+
+/** Decode the HTML entities draw.io may leave in a doubly-encoded label, once. */
+function decodeEntities(text: string): string {
+  return text.replace(/&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|(quot|apos|lt|gt|nbsp|amp));/g, (reference, decimal, hex, name) => {
+    if (name) return NAMED_ENTITIES[name];
+    const code = hex ? Number.parseInt(hex, 16) : Number(decimal);
+    if (code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return reference;
+    return String.fromCodePoint(code);
+  });
 }
 
 /** Strip tag-shaped spans in linear time while preserving unmatched delimiters. */
@@ -46,10 +46,11 @@ function stripTags(text: string): string {
   let tagStart = -1;
 
   for (let i = 0; i < text.length; i += 1) {
-    if (text[i] === "<" && tagStart === -1) {
+    if (text[i] === "<") {
       tagStart = i;
     } else if (text[i] === ">" && tagStart !== -1) {
-      if (i > tagStart + 1) {
+      // Do not mistake angle-bracketed URLs or comparisons for HTML tags.
+      if (/^<(?:\/?[a-z][a-z0-9-]*(?:\s[^<>]*)?\/?|!--[^<>]*--)>$/i.test(text.slice(tagStart, i + 1))) {
         parts.push(text.slice(copiedThrough, tagStart));
         copiedThrough = i + 1;
       }
@@ -68,6 +69,16 @@ function clean(text: string | null): string {
   return decodeEntities(stripTags(withLineBreaks)).replace(/\s+/g, " ").trim();
 }
 
+/** One line of literal Markdown text, including in GFM autolink and list contexts. */
+function literal(text: string): string {
+  // ASCII punctuation is backslash-escapable; the empty pair <> is already inert.
+  return text.replace(/\s+/g, " ").trim().replace(/<>|[!-/:-@[-`{-~]/g, (part) => part === "<>" ? part : `\\${part}`);
+}
+
+function displayName(label: string, id: string | null): string {
+  return label ? literal(label) : `(unlabeled ${literal(id ?? "null")})`;
+}
+
 function shapeOf(style: string): string | null {
   for (const [frag, noun] of SHAPE_TYPES) if ((style || "").includes(frag)) return noun;
   return null;
@@ -79,51 +90,35 @@ interface Entry {
   label: string;
 }
 
-/** Entries for a page, unwrapping UserObject/object wrappers; null for a compressed/empty page. */
-function cellsOf(page: DomEl): Entry[] | null {
-  const model = firstByTag(page, "mxGraphModel");
-  const root = model ? firstByTag(model, "root") : null;
-  if (!root) return null;
-  const out: Entry[] = [];
-  for (const child of elemChildren(root)) {
-    if (child.tagName === "mxCell") {
-      out.push({ cell: child, id: attr(child, "id"), label: clean(attr(child, "value")) });
-    } else if (child.tagName === "UserObject" || child.tagName === "object") {
-      const inner = firstByTag(child, "mxCell");
-      if (inner) {
-        inner.setAttribute("id", attr(child, "id") ?? "");
-        out.push({ cell: inner, id: attr(child, "id"), label: clean(attr(child, "label") ?? attr(child, "value")) });
-      }
-    }
-  }
-  return out;
-}
-
 interface PageIndex {
-  /** cell id -> cleaned label */
-  label: Map<string | null, string>;
-  /** cell id -> style string */
-  style: Map<string | null, string>;
+  /** cell id -> cleaned label, including empty labels */
+  labels: Map<string, string>;
+  /** parent edge id -> separate label texts in file order */
+  edgeLabels: Map<string, string[]>;
   /** ids of vertices that are a parent of some other cell */
   containers: Set<string>;
 }
 
-/** Index a page's cells: labels, styles, and which vertices act as containers. */
 function indexPage(cells: Entry[]): PageIndex {
-  const label = new Map<string | null, string>();
-  const style = new Map<string | null, string>();
+  const labels = new Map<string, string>();
+  const edgeLabels = new Map<string, string[]>();
   const parents = new Set<string>();
-  for (const e of cells) {
-    label.set(e.id, e.label);
-    style.set(e.id, attr(e.cell, "style") ?? "");
-    const p = attr(e.cell, "parent");
-    if (p) parents.add(p);
+  for (const { id, cell, label } of cells) {
+    if (id !== null) labels.set(id, label);
+    const parent = attr(cell, "parent");
+    if (!parent) continue;
+    parents.add(parent);
+    if (label && cell.getAttribute("vertex") === "1" && isEdgeLabel(cell)) {
+      const siblings = edgeLabels.get(parent);
+      if (siblings) siblings.push(label);
+      else edgeLabels.set(parent, [label]);
+    }
   }
   const containers = new Set<string>();
   for (const e of cells) {
     if (e.cell.getAttribute("vertex") === "1" && e.id !== null && parents.has(e.id)) containers.add(e.id);
   }
-  return { label, style, containers };
+  return { labels, edgeLabels, containers };
 }
 
 /** Leaf vertices: real nodes (not containers, not edge labels). */
@@ -132,64 +127,62 @@ function leafEntries(cells: Entry[], idx: PageIndex): Entry[] {
     (e) =>
       e.cell.getAttribute("vertex") === "1" &&
       (e.id === null || !idx.containers.has(e.id)) &&
-      !(idx.style.get(e.id) ?? "").includes("edgeLabel"),
+      !isEdgeLabel(e.cell),
   );
 }
 
 /** Group leaves by their container's label (else "Ungrouped"), keeping first-seen order. */
-function groupLeaves(leaves: Entry[], idx: PageIndex): { groups: Map<string, string[]>; order: string[] } {
+function renderComponents(leaves: Entry[], idx: PageIndex): string[] {
   const groups = new Map<string, string[]>();
-  const order: string[] = [];
-  for (const e of leaves) {
-    const parent = attr(e.cell, "parent");
-    const named = parent !== null && idx.containers.has(parent) ? idx.label.get(parent) || "" : "";
-    const gname = named || "Ungrouped";
-    if (!groups.has(gname)) {
-      groups.set(gname, []);
-      order.push(gname);
-    }
-    const typ = shapeOf(idx.style.get(e.id) ?? "");
-    const name = idx.label.get(e.id) || `(unlabeled ${e.id})`;
-    groups.get(gname)!.push(name + (typ ? ` _${typ}_` : ""));
+  for (const { cell, id, label } of leaves) {
+    const parent = attr(cell, "parent");
+    const named = parent !== null && idx.containers.has(parent) ? idx.labels.get(parent) : undefined;
+    const group = named || "Ungrouped";
+    const typ = shapeOf(attr(cell, "style") ?? "");
+    const item = displayName(label, id) + (typ ? ` _${typ}_` : "");
+    const items = groups.get(group);
+    if (items) items.push(item);
+    else groups.set(group, [item]);
   }
-  return { groups, order };
-}
 
-function renderComponents(leaves: Entry[], groups: Map<string, string[]>, order: string[]): string[] {
   const lines: string[] = [`### Components (${leaves.length})`, ""];
-  const single = order.length === 1 && order[0] === "Ungrouped";
-  for (const gname of order) {
-    if (single) {
-      for (const item of groups.get(gname)!) lines.push(`- ${item}`);
-    } else {
-      lines.push(`- **${gname}**`);
-      for (const item of groups.get(gname)!) lines.push(`  - ${item}`);
-    }
+  const flat = groups.size === 1 && groups.has("Ungrouped");
+  for (const [group, items] of groups) {
+    if (!flat) lines.push(`- **${literal(group)}**`);
+    for (const item of items) lines.push(`${flat ? "" : "  "}- ${item}`);
   }
-  lines.push("");
-  return lines;
+  return [...lines, ""];
 }
 
 function renderRelations(cells: Entry[], idx: PageIndex): string[] {
   const rels: string[] = [];
   for (const e of cells) {
     if (e.cell.getAttribute("edge") !== "1") continue;
-    const s = idx.label.get(attr(e.cell, "source"));
-    const t = idx.label.get(attr(e.cell, "target"));
-    if (!s || !t) continue; // dangling endpoint — skip
-    const verb = clean(attr(e.cell, "value"));
-    rels.push(verb ? `- ${s} —${verb}→ ${t}` : `- ${s} → ${t}`);
+    const source = attr(e.cell, "source");
+    const target = attr(e.cell, "target");
+    if (!source || !target) continue;
+    const sourceLabel = idx.labels.get(source);
+    const targetLabel = idx.labels.get(target);
+    if (sourceLabel === undefined || targetLabel === undefined) continue; // dangling endpoint
+    const children = e.id === null ? [] : idx.edgeLabels.get(e.id) ?? [];
+    const verb = [e.label, ...children].filter(Boolean).map(literal).join("; ");
+    const from = displayName(sourceLabel, source);
+    const to = displayName(targetLabel, target);
+    rels.push(verb ? `- ${from} —${verb}→ ${to}` : `- ${from} → ${to}`);
   }
   return [`### Relations (${rels.length})`, "", ...(rels.length ? rels : ["_(none)_"]), ""];
 }
 
 function describePage(page: DomEl): string[] {
-  const cells = cellsOf(page);
-  if (cells === null) return ["_(compressed page — cannot describe)_"];
+  const model = graphModel(page);
+  if (!model) return ["_(compressed page — cannot describe)_"];
+  const cells = collectCells(firstByTag(model, "root")).map((cell) => ({
+    cell,
+    id: attr(cell, "id") || null,
+    label: clean(attr(cell, "value")),
+  }));
   const idx = indexPage(cells);
-  const leaves = leafEntries(cells, idx);
-  const { groups, order } = groupLeaves(leaves, idx);
-  return [...renderComponents(leaves, groups, order), ...renderRelations(cells, idx)];
+  return [...renderComponents(leafEntries(cells, idx), idx), ...renderRelations(cells, idx)];
 }
 
 /** Describe a `.drawio` XML string as Markdown. */
@@ -200,10 +193,10 @@ export function explainXml(xml: string, title = "diagram"): string {
   const pageList = childrenByTag(rootEl, "diagram");
   const pages = pageList.length ? pageList : [rootEl];
 
-  const lines: string[] = [`# ${title}`, ""];
+  const lines: string[] = [`# ${literal(title)}`, ""];
   pages.forEach((page, i) => {
     if (pages.length > 1) {
-      const name = attr(page, "name");
+      const name = literal(attr(page, "name") ?? "");
       lines.push(name ? `## Page ${i + 1}: ${name}` : `## Page ${i + 1}`, "");
     }
     lines.push(...describePage(page));
@@ -213,7 +206,7 @@ export function explainXml(xml: string, title = "diagram"): string {
 
 /** Read a `.drawio` file and describe it as Markdown. */
 export async function explainFile(path: string): Promise<string> {
-  const xml = await readFile(path, "utf8");
+  const xml = await readDiagramXml(path);
   const title = basename(path).replace(/\.[^.]*$/, "");
   return explainXml(xml, title);
 }

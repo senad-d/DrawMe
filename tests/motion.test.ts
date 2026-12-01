@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { DOMParser } from "@xmldom/xmldom";
 import type { DomEl } from "../src/dom";
@@ -16,9 +18,11 @@ import {
   storeMotion,
   themeAccent,
   type MotionSpec,
+  type MotionStep,
 } from "../src/motion";
 import { buildStoryboard, sampleFrames, MAX_STORYBOARD_FRAMES } from "../src/storyboard";
 import { validateXml } from "../src/validate";
+import { walkElements } from "../src/svg-helpers";
 
 const PAGE = `<mxfile><diagram name="Flow"><mxGraphModel pageWidth="400" pageHeight="200"><root>
   <mxCell id="0"/><mxCell id="1" parent="0"/>
@@ -167,6 +171,63 @@ describe("motion compilation", () => {
     expect(motion.css).toContain("[data-drawme-dot] { display: none !important; }");
   });
 
+  it("uses authored and dynamic ancestor visibility at each event's actual start", () => {
+    const group = `<mxCell id="group" vertex="1" parent="1"><mxGeometry width="200" height="100" as="geometry"/></mxCell>`;
+    const nested = PAGE.replace('<mxCell id="a"', `${group}<mxCell id="a"`).replace('value="A" vertex="1" parent="1"', 'value="A" vertex="1" parent="group"');
+    const cells = motionCells(model(nested));
+    const reveal: MotionStep = { effect: "fadeIn", cells: ["group"], duration: 200 };
+    const highlight: MotionStep = { effect: "highlight", cells: ["a"] };
+    expect(compileMotion({ steps: [highlight, reveal] }, cells).errors).toContainEqual(expect.stringContaining("hidden by an ancestor"));
+    expect(compileMotion({ steps: [reveal, { ...highlight, parallel: true }] }, cells).compiled).toBeNull();
+    expect(compileMotion({ steps: [reveal, highlight] }, cells).compiled).not.toBeNull();
+    // The later-listed ancestor reveal is already in progress when the stagger reaches a.
+    const staggered = { ...highlight, cells: ["b", "a"], stagger: 100 };
+    expect(compileMotion({ steps: [staggered, { ...reveal, parallel: true }] }, cells).compiled).not.toBeNull();
+    const lateReveal = { ...reveal, cells: ["d", "group"], stagger: 200, parallel: true };
+    expect(compileMotion({ steps: [staggered, lateReveal] }, cells).compiled).toBeNull();
+    const hidden = motionCells(model(nested.replace('id="group" vertex=', 'id="group" visible="0" vertex=')));
+    expect(compileMotion({ steps: [highlight] }, hidden).errors).toContainEqual(expect.stringContaining("hidden in the authored page"));
+    const transparent = motionCells(model(nested.replace('id="group" vertex=', 'id="group" style="opacity=0;" vertex=')));
+    expect(compileMotion({ steps: [highlight] }, transparent).errors).toContainEqual(expect.stringContaining("hidden by an ancestor"));
+  });
+
+  it("does not certify repeated fully visible entrances but permits a dim-to-fade transition", () => {
+    const fade = { effect: "fadeIn" as const, cells: ["a"] };
+    expect(compile({ steps: [fade, fade] }).errors).toContainEqual(expect.stringContaining("already visible"));
+    const result = compile({ steps: [{ effect: "dim", cells: ["a"], value: 0.3 }, fade] });
+    expect(result.compiled?.frames.map((frame) => frame.opacity.get("a"))).toEqual([0.3, 1]);
+  });
+
+  it("keeps sub-millisecond motion and zero-length waits without manufacturing frames", () => {
+    const steps: MotionSpec["steps"] = [
+      { effect: "fadeIn", cells: ["a"], duration: 0.5 },
+      { effect: "wait", duration: 0 },
+      { effect: "fadeOut", cells: ["a"], duration: 0.5 },
+    ];
+    const result = compile({ loop: false, steps });
+    expect(result.compiled).toMatchObject({ durationMs: 1, sequenceMs: 1 });
+    expect(result.compiled?.frames.map((frame) => frame.time)).toEqual([0.5, 1]);
+    expect(result.compiled?.css).toContain("50.000000% { opacity: 1;");
+    expect(compile({ steps: [{ ...steps[0], duration: 0 }] }).compiled).toBeNull();
+  });
+
+  it("bounds steps, stagger and pre-hold sequence duration without counting waits as frames", () => {
+    const wait = { effect: "wait" as const, duration: 60_000 };
+    const atStepLimit = Array.from({ length: 200 }, () => ({ ...wait, duration: 0 }));
+    const errors: string[] = [];
+    parseMotionSpec({ steps: atStepLimit }, errors);
+    expect(errors).toEqual([]);
+    parseMotionSpec({ steps: [...atStepLimit, wait] }, errors);
+    expect(errors).toContainEqual(expect.stringContaining("maximum 200"));
+    const entrance = { effect: "fadeIn" as const, duration: 60_000, stagger: 60_000, cells: ["a"] };
+    const atTimeLimit = compile({ steps: [...Array.from({ length: 4 }, () => wait), entrance], hold: 60_000 });
+    expect(atTimeLimit.compiled).toMatchObject({ sequenceMs: 300_000, durationMs: 360_000, frames: [expect.anything()] });
+    expect(compile({ steps: [wait, ...Array.from({ length: 4 }, () => wait), entrance] }).errors).toContainEqual(expect.stringContaining("maximum 300000"));
+    expect(compile({ steps: [{ ...entrance, duration: 60_001, stagger: 60_001 }] }).errors).toEqual([
+      expect.stringContaining("duration must be"), expect.stringContaining("stagger must be"),
+    ]);
+  });
+
   it("plays once without a hold when loop is false", () => {
     const motion = compile({ loop: false, hold: 5000, steps: [{ effect: "fadeIn", cells: ["a"], duration: 400 }] }).compiled!;
     expect(motion.durationMs).toBe(400);
@@ -203,6 +264,39 @@ describe("motion SVG injection", () => {
   });
 });
 
+describe("shared SVG helpers", () => {
+  it("keeps document preorder and escapes quoted IDs in stored-motion selectors", () => {
+    const id = 'a"b\\c';
+    const cell = motionCells(model()).get("a")!;
+    const motion = compileMotion({ steps: [{ effect: "fadeIn", cells: [id] }] }, new Map([[id, cell]])).compiled!;
+    expect(motion.css).toContain('g[data-cell-id="a\\"b\\\\c"]');
+    const document = new DOMParser().parseFromString('<svg><!-- ignored --><g id="a">text<g id="b"/></g><g id="c"/></svg>', "image/svg+xml");
+    expect(walkElements(document.documentElement as unknown as DomEl).map((el) => el.getAttribute("id"))).toEqual([null, "a", "b", "c"]);
+  });
+
+  it("has one SVG escape and traversal implementation and no per-cell wait case", async () => {
+    const files = ["animation.ts", "motion.ts", "svgexport.ts", "svg-helpers.ts"];
+    const sources = await Promise.all(files.map(async (name) =>
+      ts.createSourceFile(name, await readFile(new URL(`../src/${name}`, import.meta.url), "utf8"), ts.ScriptTarget.Latest, true)));
+    const helpers: string[] = [];
+    let perCellWait = false;
+    for (const source of sources) {
+      function visit(node: ts.Node) {
+        if (ts.isFunctionDeclaration(node) && /^(?:cssString|walk|walkElements)$/.test(node.name?.text ?? "")) {
+          helpers.push(`${source.fileName}:${node.name!.text}`);
+        }
+        if (source.fileName === "motion.ts" && ts.isCaseClause(node) && ts.isStringLiteral(node.expression) && node.expression.text === "wait") {
+          perCellWait = true;
+        }
+        ts.forEachChild(node, visit);
+      }
+      visit(source);
+    }
+    expect(helpers.sort()).toEqual(["svg-helpers.ts:cssString", "svg-helpers.ts:walkElements"]);
+    expect(perCellWait).toBe(false);
+  });
+});
+
 describe("motion storage", () => {
   it("wraps a plain root cell in a UserObject and reads the spec back", () => {
     const page = model();
@@ -231,6 +325,58 @@ describe("motion storage", () => {
       "page 'Flow': page has both stored motion and an enabled native page animation; keep only one timeline",
     );
     expect(result.observations.some((line) => line.includes("stored motion has 1 step(s)"))).toBe(true);
+  });
+
+  it("stops stored-motion error production at the document diagnostic cap", () => {
+    const ids = ["missing-first", "missing-second", "missing-further"];
+    const stored = JSON.stringify({ steps: ids.map((id) => ({ effect: "fadeIn", cells: [id] })) }).replaceAll('"', "&quot;");
+    const xml = `<mxfile><diagram name="Flow"><mxGraphModel><root>
+      <mxCell id="0" ${MOTION_ATTRIBUTE}="${stored}"/><mxCell id="1" parent="0"/>
+      <mxCell id="a" vertex="1" parent="1"><mxGeometry x="-20" y="0" width="80" height="40" as="geometry"/></mxCell>
+      </root></mxGraphModel></diagram></mxfile>`;
+    const complete = validateXml(xml);
+    expect(complete.complete).toBe(true);
+    expect(complete.errors).toEqual(ids.map((id, i) => `page 'Flow': motion step ${i + 1} (fadeIn) references missing cell '${id}'`));
+
+    const get = Map.prototype.get;
+    let lateLookups = 0;
+    const limited = (() => {
+      Map.prototype.get = function (key: unknown) {
+        if (key === ids[2]) lateLookups++;
+        return get.call(this, key);
+      };
+      try {
+        return validateXml(xml, { maxDiagnostics: 3 });
+      } finally {
+        Map.prototype.get = get;
+      }
+    })();
+    expect(limited).toMatchObject({
+      complete: false,
+      limit: "diagnostics",
+      errors: [complete.errors[0], expect.stringContaining("diagnostic limit of 3 reached")],
+      warnings: [expect.stringContaining("vertex 'a' negative position")],
+      observations: [],
+    });
+    expect(lateLookups).toBe(1); // Admission only; the compiler must never reach this ID.
+  });
+
+  it.each([
+    ["{", "malformed JSON"],
+    [JSON.stringify({ hold: -1, steps: [{ effect: "fadeIn", cells: ["a"] }] }), "motion hold"],
+    [JSON.stringify({ steps: [{ effect: "fadeIn", cells: ["a"] }, { effect: "fadeIn", cells: ["a"] }] }), "already visible"],
+  ])("streams errors once and preserves the invalid-motion result (%s)", (raw, message) => {
+    const page = model();
+    storeMotion(page, raw);
+    const emitted: string[] = [];
+    const standalone = analyzeStoredMotion(page);
+    const streamed = analyzeStoredMotion(page, (severity: string, render: () => string) => {
+      expect(severity).toBe("errors");
+      emitted.push(render());
+    });
+    expect(standalone?.errors.join("\n")).toContain(message);
+    expect(emitted).toEqual(standalone?.errors);
+    expect(streamed).toEqual({ spec: standalone?.spec, compiled: null, errors: [] });
   });
 
   it("detects dark page backgrounds and picks the matching default accent", () => {
@@ -271,6 +417,28 @@ describe("storyboard", () => {
     expect(geometry.getAttribute("x")).toBe(String(80 + 480 + 40));
     const waypoint = byId.get("f2-e")!.getElementsByTagName("mxPoint")[0];
     expect(waypoint.getAttribute("x")).toBe(String(80 + 480 + 180));
+  });
+
+  it("omits hidden layers and descendants and binds decorative and source IDs without collisions", () => {
+    const xml = PAGE.replace('<mxCell id="0"/>', `<mxCell id="0"/>
+      <mxCell id="hiddenLayer" parent="0" visible="0"/>
+      <mxCell id="hiddenGroup" vertex="1" parent="hiddenLayer"/>
+      <mxCell id="draft" value="Never in a tile" vertex="1" parent="hiddenGroup"/>
+      <mxCell id="frame-1" value="Reserved by the source" vertex="1" parent="1"/>`)
+      .replace('id="a"', 'id="frame"').replace('id="b"', 'id="caption"')
+      .replaceAll('source="a"', 'source="frame"').replaceAll('target="a"', 'target="frame"')
+      .replaceAll('source="b"', 'source="caption"').replaceAll('target="b"', 'target="caption"');
+    const pageModel = model(xml);
+    const motion = compileMotion({ steps: [{ effect: "highlight", cells: ["frame"] }] }, motionCells(pageModel)).compiled!;
+    const board = buildStoryboard(pageModel, motion.frames);
+    expect(board).not.toMatch(/hiddenLayer|hiddenGroup|Never in a tile/);
+    const doc = new DOMParser().parseFromString(board, "text/xml");
+    const cells = Array.from(doc.getElementsByTagName("mxCell"));
+    const byId = new Map(cells.map((cell) => [cell.getAttribute("id"), cell]));
+    expect(byId.size).toBe(cells.length);
+    const edge = byId.get("f1-e")!;
+    expect(byId.get(edge.getAttribute("source"))?.getAttribute("value")).toBe("A");
+    expect(byId.get(edge.getAttribute("target"))?.getAttribute("value")).toBe("B");
   });
 
   it("samples long timelines down to the frame limit, keeping the ends", () => {

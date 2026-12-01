@@ -10,7 +10,7 @@ Read this file when:
 
 ## ERD (Entity-Relationship Diagram)
 
-For SQL DDL, derive tables, primary keys, foreign keys, and crow's-foot relations from the schema before authoring. Mermaid ER conversion is suitable for a standard ERD on draw.io 30+; use XML with the styles below when exact table styling or placement is required.
+For SQL DDL, derive tables, primary keys, foreign keys, and crow's-foot relations from the schema before authoring. Mermaid ER conversion is suitable for a standard ERD if the CLI reports Mermaid support (draw.io 30.2.4 or newer); use XML with the styles below if conversion is unavailable or exact table styling or placement is required.
 
 | Element | Style | Notes |
 |---------|-------|-------|
@@ -38,7 +38,7 @@ For SQL DDL, derive tables, primary keys, foreign keys, and crow's-foot relation
 
 ## Sequence Diagram
 
-Prefer Mermaid conversion for a standard sequence diagram on draw.io 30+. Use the styles below for custom XML diagrams that require exact lifelines, activation bars, message placement, or interaction frames.
+Prefer Mermaid conversion for a standard sequence diagram only when the CLI reports Mermaid support (draw.io 30.2.4 or newer). Use the styles below for XML diagrams when conversion is unavailable or exact lifelines, activation bars, message placement, or interaction frames are required.
 
 | Element | Style | Notes |
 |---------|-------|-------|
@@ -53,7 +53,7 @@ Prefer Mermaid conversion for a standard sequence diagram on draw.io 30+. Use th
 
 ## C4 Model (System Context / Container / Component)
 
-Use the styles below for C4 diagrams. A Mermaid C4 sketch works for a standard single view on draw.io 30+; use XML when exact C4 styling, multiple pages, or drill-down links are required:
+Use the styles below for C4 diagrams. A Mermaid C4 sketch works for a standard single view if the CLI reports Mermaid support (draw.io 30.2.4 or newer); use XML if conversion is unavailable or exact C4 styling, multiple pages, or drill-down links are required:
 
 | Element | Style | Notes |
 |---------|-------|-------|

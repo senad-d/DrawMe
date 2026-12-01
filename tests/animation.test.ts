@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DOMParser } from "@xmldom/xmldom";
 import { analyzeDrawioAnimation, enhanceAnimatedSvg } from "../src/animation";
+import { validateXml } from "../src/validate";
 
 function source(animation: string | null, edgeStyle = ""): string {
   const root = animation === null
@@ -75,6 +78,53 @@ describe("animated SVG analysis", () => {
     );
   });
 
+  it("analyzes the same uncompressed graph wrapped or bare without accepting a compressed page", () => {
+    const wrapped = source(JSON.stringify({ steps: [{ fadeIn: { cells: ["a"] } }] }), "flowAnimation=1;");
+    const bare = wrapped.replace('<mxfile><diagram name="Animated">', "").replace("</diagram></mxfile>", "");
+    const { cells: wrappedCells, pageName: _wrappedName, ...wrappedAnalysis } = analyzeDrawioAnimation(wrapped);
+    const { cells: bareCells, pageName: _bareName, ...bareAnalysis } = analyzeDrawioAnimation(bare);
+
+    expect([...bareCells.keys()]).toEqual([...wrappedCells.keys()]);
+    expect(bareAnalysis).toEqual(wrappedAnalysis);
+    expect(analyzeDrawioAnimation('<mxfile><diagram name="Packed">compressedData</diagram></mxfile>').errors)
+      .toContain("compressed or missing page model cannot be inspected for animation");
+  });
+
+  it("stops native selector lookups when the shared diagnostic cap is reached", () => {
+    const missingIds = ["missing-first", "missing-second", "missing-third"];
+    const xml = source(JSON.stringify({ steps: missingIds.map((id) => ({ fadeIn: { cells: [id] } })) }))
+      .replace('<mxGeometry x="0"', '<mxGeometry x="-20"');
+    const mapHas = Map.prototype.has;
+    const lookedUp: string[] = [];
+    function measure(limits?: { maxDiagnostics: number }) {
+      lookedUp.length = 0;
+      try {
+        Map.prototype.has = function (key: unknown) {
+          if (typeof key === "string" && missingIds.includes(key)) lookedUp.push(key);
+          return mapHas.call(this, key);
+        };
+        return validateXml(xml, limits);
+      } finally {
+        Map.prototype.has = mapHas;
+      }
+    }
+
+    const full = measure();
+    expect(full.complete).toBe(true);
+    expect(full.errors).toEqual(missingIds.map((id) => expect.stringContaining(id)));
+    expect(lookedUp).toEqual(missingIds);
+
+    const capped = measure({ maxDiagnostics: 3 });
+    expect(capped).toMatchObject({
+      complete: false,
+      limit: "diagnostics",
+      errors: [expect.stringContaining("missing-first"), expect.stringContaining("Validation incomplete")],
+      warnings: [expect.stringContaining("'a' negative position")],
+      observations: [],
+    });
+    expect(lookedUp).toEqual(missingIds.slice(0, 2));
+  });
+
   it("rejects invalid page indexes and legacy text sequences", () => {
     expect(() => analyzeDrawioAnimation(source(null), 2)).toThrow("pageIndex 2 is out of range");
     expect(analyzeDrawioAnimation(source("show a fade")).warnings).toContain(
@@ -120,6 +170,59 @@ describe("enhanceAnimatedSvg", () => {
       expect(result).toContain("1000ms ease-in-out 0ms infinite");
       expect(result).toContain("prefers-reduced-motion: reduce");
       expect(result).toContain('g[data-cell-id="a"] { animation: none !important; opacity: 0.8 !important; }');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("holds a time-zero hide during playback, leaving the authored group untouched in reduced motion", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "drawme-initial-animation-"));
+    try {
+      const input = join(dir, "sequence.drawio");
+      const output = join(dir, "sequence.svg");
+      const hide = { hide: { cells: ["a"] } };
+      await writeFile(input, source(JSON.stringify({ steps: [hide, { fadeIn: { cells: ["b"], delay: 500 } }] })));
+      await writeFile(output, SVG.replace('data-cell-id="a"', 'data-cell-id="a" style="opacity: 0.8"'));
+
+      await expect(enhanceAnimatedSvg(input, output)).resolves.toMatchObject({ verified: true, sequenceDurationMs: 500 });
+      const doc = new DOMParser().parseFromString(await readFile(output, "utf8"), "image/svg+xml");
+      const css = doc.getElementsByTagName("style")[0].textContent!;
+      expect(css).toContain('@media not all and (prefers-reduced-motion: reduce) {\n  g[data-cell-id="a"] { opacity: 0 !important; }\n}');
+      expect(css).not.toMatch(/g\[data-cell-id="a"\]\s*\{[^}]*animation:/);
+      expect(css).toContain('g[data-cell-id="b"] { animation:');
+      const reducedCss = css.split('@media (prefers-reduced-motion: reduce) {')[1];
+      expect(reducedCss).toContain('g[data-cell-id="b"]');
+      expect(reducedCss).not.toContain('g[data-cell-id="a"]');
+      expect(doc.getElementsByTagName("g")[0].getAttribute("style")).toBe("opacity: 0.8");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not certify a constant playback override plus a wait as animation", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "drawme-constant-animation-"));
+    try {
+      const input = join(dir, "sequence.drawio");
+      const output = join(dir, "sequence.svg");
+      await writeFile(input, source(JSON.stringify({ steps: [{ hide: { cells: ["a"] } }, { wait: 500 }] })));
+      await writeFile(output, SVG);
+
+      await expect(enhanceAnimatedSvg(input, output)).rejects.toThrow("no visible opacity change");
+      expect(await readFile(output, "utf8")).toBe(SVG);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("points users of the packaged stored-motion example to drawio_animate without steps", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "drawme-stored-animation-"));
+    try {
+      const input = fileURLToPath(new URL("../example/event-driven-orders.drawio", import.meta.url));
+      const output = join(dir, "stored.svg");
+      await writeFile(output, SVG);
+
+      await expect(enhanceAnimatedSvg(input, output)).rejects.toThrow(/stored DrawMe motion.*drawio_animate.*input.*omit steps/i);
+      expect(await readFile(output, "utf8")).toBe(SVG);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

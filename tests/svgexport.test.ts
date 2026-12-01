@@ -1,5 +1,69 @@
+import { DOMParser } from "@xmldom/xmldom";
 import { describe, expect, it } from "vitest";
+import type { DomEl } from "../src/dom";
+import { assertStandaloneImages, cssString, walkElements } from "../src/svg-helpers";
 import { padSvg, pinAuthoredColors, resolveLightDark } from "../src/svgexport";
+
+const LOGO = "data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%3E%3Crect%20width='1'%20height='1'/%3E%3C/svg%3E";
+const svgWith = (content: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" xmlns:link="http://www.w3.org/1999/xlink">${content}</svg>`;
+const xhtmlWith = (content: string) =>
+  `<foreignObject><div xmlns="http://www.w3.org/1999/xhtml">${content}</div></foreignObject>`;
+const UNRESOLVED = /unresolved.*image.*re-embed/i;
+
+describe("shared SVG helpers", () => {
+  it("quotes cell IDs with CSS escapes for quotes, backslashes and control characters", () => {
+    expect(cssString('cell"\\\t\n\r\u007fé')).toBe(String.raw`"cell\"\\\9 \a \d \7f é"`);
+  });
+
+  it("walks elements only in root-inclusive preorder", () => {
+    const doc = new DOMParser().parseFromString("<svg>text<defs><!-- comment --><mask/></defs><g><path/><rect/></g></svg>", "image/svg+xml");
+    expect(walkElements(doc.documentElement as unknown as DomEl).map((element) => element.tagName))
+      .toEqual(["svg", "defs", "mask", "g", "path", "rect"]);
+  });
+});
+
+describe("standalone animated SVG resources", () => {
+  it("accepts embedded images and fragment references without treating navigation or text as a load", () => {
+    const svg = svgWith(`
+      <defs><image id="logo" href="${LOGO}"/></defs>
+      <use href="#logo"/>
+      <image href="${LOGO}" link:href="shadowed.png"/>
+      <a href="file:///local/manual.html"><text>url(reference.png)</text></a>
+      <style>/* url(comment.png) */ text::before { content: 'url(literal.png)' }</style>
+      ${xhtmlWith(`<picture><source srcset="${LOGO} 2x"/><img src="${LOGO}" srcset="${LOGO}, ${LOGO} 2x"/></picture>`)}
+      <rect style="fill: url( #logo );"/>
+    `);
+    expect(() => assertStandaloneImages(svg)).not.toThrow();
+  });
+
+  it("rejects SVG image dependencies in href and namespaced XLink href", () => {
+    for (const reference of ['href="file:///private/logo.svg"', 'link:href="logo.png"', 'href="/local/logo.png"']) {
+      expect(() => assertStandaloneImages(svgWith(`<image ${reference}/>`))).toThrow(UNRESOLVED);
+    }
+  });
+
+  it("rejects local XHTML img src and img/source responsive candidates even after embedded data", () => {
+    for (const image of [
+      '<img src="images/logo.png"/>',
+      `<img src="${LOGO}" srcset="${LOGO} 1x, images/logo.png 2x"/>`,
+      `<picture><source srcset="${LOGO}, file:///local/logo.png 2x"/><img src="${LOGO}"/></picture>`,
+    ]) {
+      expect(() => assertStandaloneImages(svgWith(xhtmlWith(image)))).toThrow(UNRESOLVED);
+    }
+  });
+
+  it("rejects CSS image URLs in stylesheets, inline styles and SVG presentation attributes", () => {
+    for (const content of [
+      `<style><![CDATA[.logo { background-image: url('art/logo (2x).png'); }]]></style>`,
+      String.raw`<rect style="background: u\72l(\66 ile:///local/logo.png);"/>`,
+      '<rect style="background: image-set(&quot;images/logo.png&quot; 2x);"/>',
+      `<rect fill="url(/local/pattern.svg#fill)"/>`,
+    ]) {
+      expect(() => assertStandaloneImages(svgWith(content))).toThrow(UNRESOLVED);
+    }
+  });
+});
 
 describe("SVG color pinning", () => {
   it("resolves light-dark() to the authored color, including nested functions", () => {

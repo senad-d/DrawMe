@@ -139,31 +139,65 @@ export function edgeRoute(edge: DomEl, byId: ById): Point[] | null {
   return [source, ...waypoints.map(([x, y]): Point => [x + ox, y + oy]), target];
 }
 
-/** Point at `fraction` (0..1) of the route's arc length. */
-export function routePointAt(points: Point[], fraction: number): Point {
+function pointAlongRoute(points: Point[], fraction: number, normal: number): Point | null {
   const lengths: number[] = [];
   let total = 0;
+  let lastSegment = -1;
   for (let i = 0; i < points.length - 1; i++) {
     const length = Math.hypot(points[i + 1][0] - points[i][0], points[i + 1][1] - points[i][1]);
     lengths.push(length);
     total += length;
+    if (length > 0) lastSegment = i;
   }
+  if (!Number.isFinite(total)) return null;
+
   let remaining = total * fraction;
-  for (let i = 0; i < lengths.length; i++) {
-    if (remaining <= lengths[i]) {
-      const fraction = lengths[i] === 0 ? 0 : remaining / lengths[i];
-      return [
-        points[i][0] + fraction * (points[i + 1][0] - points[i][0]),
-        points[i][1] + fraction * (points[i + 1][1] - points[i][1]),
-      ];
+  for (const [i, length] of lengths.entries()) {
+    if (length === 0) continue;
+    // At a bend use the outgoing direction; at the end use the last nonzero segment.
+    if (remaining < length || i === lastSegment) {
+      const [x, y] = points[i];
+      const dx = points[i + 1][0] - x;
+      const dy = points[i + 1][1] - y;
+      const progress = Math.min(1, remaining / length);
+      return [x + progress * dx + normal * (dy / length), y + progress * dy - normal * (dx / length)];
     }
-    remaining -= lengths[i];
+    remaining -= length;
   }
-  return points.at(-1) ?? [0, 0];
+  return points.at(-1) ?? null;
+}
+
+/** Point at `fraction` (0..1) of the route's arc length. */
+export function routePointAt(points: Point[], fraction: number): Point {
+  return pointAlongRoute(points, fraction, 0) ?? [0, 0];
 }
 
 export function routeMidpoint(points: Point[]): Point {
   return routePointAt(points, 0.5);
+}
+
+function geometryPoint(geometry: DomEl | null, kind: string): DomEl | undefined {
+  return geometry ? childrenByTag(geometry, "mxPoint").find((point) => attr(point, "as") === kind) : undefined;
+}
+
+function pointCoordinates(point: DomEl): Point | null {
+  const x = pyFloat(attr(point, "x") ?? "0");
+  const y = pyFloat(attr(point, "y") ?? "0");
+  return x === undefined || y === undefined || hasInvalidNumber([x, y]) ? null : [x, y];
+}
+
+/** Label anchor: x runs from -1 to 1 along the route, y follows its signed normal, then offset is absolute. */
+export function routeLabelPoint(cell: DomEl, route: Point[]): Point | null {
+  const geometry = firstByTag(cell, "mxGeometry");
+  const x = geometry ? pyFloat(attr(geometry, "x") ?? "0") : 0;
+  const y = geometry ? pyFloat(attr(geometry, "y") ?? "0") : 0;
+  if (x === undefined || y === undefined || hasInvalidNumber([x, y])) return null;
+  const offsetNode = geometryPoint(geometry, "offset");
+  const offset: Point | null = offsetNode ? pointCoordinates(offsetNode) : [0, 0];
+  const anchor = pointAlongRoute(route, (Math.min(1, Math.max(-1, x)) + 1) / 2, y);
+  if (!offset || !anchor) return null;
+  const point: Point = [anchor[0] + offset[0], anchor[1] + offset[1]];
+  return hasInvalidNumber(point) ? null : point;
 }
 
 /** Conservative box for a separately sized label on an explicitly routed edge. */
@@ -174,21 +208,13 @@ export function explicitEdgeLabelRect(cell: DomEl, byId: ById): Rect | null {
   const edge = parent ? byId.get(parent) : undefined;
   if (!local || hasInvalidNumber(local) || edge?.getAttribute("edge") !== "1") return null;
   const route = edgeRoute(edge, byId);
-  if (!route) return null;
-  const [midX, midY] = routeMidpoint(route);
-  const geometry = firstByTag(cell, "mxGeometry");
-  const offset = geometry
-    ? childrenByTag(geometry, "mxPoint").find((point) => attr(point, "as") === "offset")
-    : undefined;
-  const offsetX = offset ? pyFloat(attr(offset, "x") ?? "0") : 0;
-  const offsetY = offset ? pyFloat(attr(offset, "y") ?? "0") : 0;
-  if (offsetX === undefined || offsetY === undefined || !Number.isFinite(offsetX) || !Number.isFinite(offsetY)) {
-    return null;
-  }
-  return [midX + offsetX - local[2] / 2, midY + offsetY - local[3] / 2, local[2], local[3]];
+  const center = route ? routeLabelPoint(cell, route) : null;
+  if (!center) return null;
+  const [, , width, height] = local;
+  return [center[0] - width / 2, center[1] - height / 2, width, height];
 }
 
-/** Fold UserObject/object wrappers into their inner mxCell so wrapper ids resolve. */
+/** Analysis only: materialize effective wrapper ids and labels on their inner mxCells. */
 export function collectCells(root: DomEl | null): DomEl[] {
   const cells: DomEl[] = [];
   for (const child of root ? elemChildren(root) : []) {
@@ -197,6 +223,8 @@ export function collectCells(root: DomEl | null): DomEl[] {
       const inner = firstByTag(child, "mxCell");
       if (inner) {
         inner.setAttribute("id", attr(child, "id") ?? "");
+        const value = attr(child, "label") ?? attr(child, "value");
+        if (value !== null) inner.setAttribute("value", value);
         cells.push(inner);
       }
     }
@@ -258,17 +286,28 @@ export function contentWaypoints(cell: DomEl): Point[] {
   return cell.getAttribute("edge") === "1" ? edgeWaypoints(cell) : [];
 }
 
-/** Visible vertices/containers, practical edge-label boxes, and explicit waypoints. */
+/** Visible vertices/containers, practical edge-label boxes, waypoints, and floating terminals. */
 export function contentBounds(cells: DomEl[], ids: ById): ContentBounds | null {
   let bounds: ContentBounds | null = null;
   for (const cell of cells) {
     if (!isVisible(cell, ids)) continue;
     const box = contentRect(cell, ids);
     if (box && !hasInvalidNumber(box)) bounds = addRectToBounds(bounds, box);
-    const waypoints = contentWaypoints(cell);
-    if (waypoints.length > 0) {
-      const [ox, oy] = parentOrigin(cell, ids);
-      for (const [x, y] of waypoints) bounds = addPointToBounds(bounds, [x + ox, y + oy]);
+    if (attr(cell, "edge") !== "1") continue;
+
+    const points = contentWaypoints(cell);
+    const geometry = firstByTag(cell, "mxGeometry");
+    for (const end of ["source", "target"]) {
+      if (attr(cell, end) !== null) continue; // An attached end's stored point is not rendered.
+      const terminal = geometryPoint(geometry, `${end}Point`);
+      const point = terminal ? pointCoordinates(terminal) : null;
+      if (point) points.push(point);
+    }
+    if (points.length === 0) continue;
+    const [ox, oy] = parentOrigin(cell, ids);
+    for (const [x, y] of points) {
+      const point: Point = [x + ox, y + oy];
+      if (!hasInvalidNumber(point)) bounds = addPointToBounds(bounds, point);
     }
   }
   return bounds;

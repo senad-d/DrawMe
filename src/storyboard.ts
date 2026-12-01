@@ -1,15 +1,15 @@
 /**
  * Storyboard: renders a motion timeline as a grid of static frames on one
- * draw.io page, one tile per sequential step, so motion order and visibility
+ * draw.io page, one tile per sampled visual batch, so motion order and visibility
  * can be reviewed in a single PNG. Each tile is a copy of the page with cell
  * opacity set to its state after that step; highlight and travel steps show
  * their accent color on the stroke.
  */
-import { XMLSerializer } from "@xmldom/xmldom";
+import { type Element, XMLSerializer } from "@xmldom/xmldom";
 import { type DomEl, attr, elemChildren, firstByTag } from "./dom";
-import { contentBounds, collectCellsWithIds, pyFloat } from "./geometry";
+import { contentBounds, collectCellsWithIds, isVisible, pyFloat } from "./geometry";
 import { shiftCell } from "./fitcanvas";
-import { type MotionFrame, isDarkBackground } from "./motion";
+import { type MotionFrame, authoredOpacity, isDarkBackground } from "./motion";
 
 export const MAX_STORYBOARD_FRAMES = 12;
 const GAP = 80;
@@ -71,44 +71,57 @@ function pageEntries(model: DomEl): PageEntry[] {
 }
 
 /** Opacity a cell shows in a frame: its own value times every container ancestor's (SVG groups nest). */
-function effectiveOpacity(id: string, frame: MotionFrame, parents: Map<string, string | null>): number {
+function effectiveOpacity(id: string, frame: MotionFrame, byId: Map<string, DomEl>): number {
   let opacity = 1;
   let current: string | null | undefined = id;
   const seen = new Set<string>();
   while (current && !seen.has(current)) {
     seen.add(current);
-    opacity *= frame.opacity.get(current) ?? 1;
-    current = parents.get(current);
+    const cell = byId.get(current);
+    if (!cell) break;
+    opacity *= frame.opacity.get(current) ?? authoredOpacity(attr(cell, "style"));
+    current = attr(cell, "parent");
   }
   return opacity;
 }
 
-function storyboardCell(entry: PageEntry, prefix: string, layers: Set<string>, ox: number, oy: number): DomEl {
-  const element = (entry.element as unknown as { cloneNode(deep: boolean): DomEl }).cloneNode(true);
+function storyboardCell(entry: PageEntry, clones: Map<string, string>, ox: number, oy: number): DomEl {
+  const element = (entry.element as unknown as Element).cloneNode(true) as unknown as DomEl;
   const cell = element.tagName === "mxCell" ? element : firstByTag(element, "mxCell")!;
-  element.setAttribute("id", `${prefix}${entry.id}`);
-  const parent = attr(cell, "parent");
-  const topLevel = parent === null || layers.has(parent);
-  cell.setAttribute("parent", topLevel ? "1" : `${prefix}${parent}`);
+  element.setAttribute("id", clones.get(entry.id)!);
+  if (cell !== element) (cell as unknown as Element).removeAttribute("id");
+  const parent = clones.get(attr(cell, "parent") ?? "");
+  cell.setAttribute("parent", parent ?? "1");
   for (const end of ["source", "target"]) {
     const ref = attr(cell, end);
-    if (ref !== null) cell.setAttribute(end, `${prefix}${ref}`);
+    if (ref === null) continue;
+    const clone = clones.get(ref);
+    if (clone === undefined) (cell as unknown as Element).removeAttribute(end);
+    else cell.setAttribute(end, clone);
   }
+  const topLevel = parent === undefined;
   if (topLevel) shiftCell(cell, ox, oy);
   return element;
 }
 
-function applyFrameStyle(element: DomEl, id: string, frame: MotionFrame, parents: Map<string, string | null>): void {
+function applyFrameStyle(element: DomEl, id: string, frame: MotionFrame, byId: Map<string, DomEl>): void {
   const cell = element.tagName === "mxCell" ? element : firstByTag(element, "mxCell")!;
   const updates: Record<string, string> = {};
-  const opacity = effectiveOpacity(id, frame, parents);
-  if (opacity < 1) {
+  const style = attr(cell, "style");
+  const opacity = effectiveOpacity(id, frame, byId);
+  if (opacity !== authoredOpacity(style)) {
     const percent = String(Math.round(opacity * 100));
     Object.assign(updates, { opacity: percent, textOpacity: percent });
   }
   const accent = frame.accent.get(id);
   if (accent) Object.assign(updates, { strokeColor: accent, strokeWidth: "3" });
-  if (Object.keys(updates).length > 0) cell.setAttribute("style", setStyle(attr(cell, "style") ?? "", updates));
+  if (Object.keys(updates).length > 0) cell.setAttribute("style", setStyle(style ?? "", updates));
+}
+
+function decorationName(base: string, sourceIds: Map<string, DomEl>): string {
+  let name = base;
+  for (let suffix = 1; sourceIds.has(name); suffix++) name = `${base}-${suffix}`;
+  return name;
 }
 
 /** Build a one-page `.drawio` document that lays out the frames as a captioned grid. */
@@ -116,8 +129,10 @@ export function buildStoryboard(model: DomEl, frames: MotionFrame[]): string {
   if (frames.length === 0) throw new Error("motion has no visual steps to storyboard");
   const { width, height } = pageSize(model);
   const entries = pageEntries(model);
-  const parents = new Map(entries.map((entry) => [entry.id, attr(entry.cell, "parent")]));
-  const layers = new Set(entries.filter((entry) => attr(entry.cell, "parent") === "0").map((entry) => entry.id));
+  const byId = new Map(entries.map((entry) => [entry.id, entry.cell]));
+  const visible = entries.filter(({ id, cell }) => id !== "0" && attr(cell, "parent") !== "0" && isVisible(cell, byId));
+  const frameName = decorationName("frame", byId);
+  const captionName = decorationName("caption", byId);
   const columns = Math.min(frames.length, width >= height ? 2 : 3);
   const rows = Math.ceil(frames.length / columns);
   const tileHeight = CAPTION_HEIGHT + height;
@@ -129,18 +144,18 @@ export function buildStoryboard(model: DomEl, frames: MotionFrame[]): string {
 
   frames.forEach((frame, index) => {
     const prefix = `f${index + 1}-`;
+    const clones = new Map(visible.map(({ id }) => [id, `${prefix}${id}`]));
     const ox = GAP + (index % columns) * (width + GAP);
     const oy = GAP + Math.floor(index / columns) * (tileHeight + GAP);
     const seconds = (frame.time / 1000).toFixed(1);
     const caption = `${index + 1} · ${seconds}s · ${frame.label}`;
     parts.push(
-      `<mxCell id="${prefix}frame" value="" style="rounded=1;absoluteArcSize=1;arcSize=16;fillColor=none;strokeColor=${frameColor};dashed=1;" vertex="1" parent="1"><mxGeometry x="${ox}" y="${oy + CAPTION_HEIGHT}" width="${width}" height="${height}" as="geometry"/></mxCell>`,
-      `<mxCell id="${prefix}caption" value="${escapeXml(caption)}" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=22;fontStyle=1;fontColor=${captionColor};" vertex="1" parent="1"><mxGeometry x="${ox}" y="${oy}" width="${width}" height="${CAPTION_HEIGHT - 8}" as="geometry"/></mxCell>`,
+      `<mxCell id="${prefix}${frameName}" value="" style="rounded=1;absoluteArcSize=1;arcSize=16;fillColor=none;strokeColor=${frameColor};dashed=1;" vertex="1" parent="1"><mxGeometry x="${ox}" y="${oy + CAPTION_HEIGHT}" width="${width}" height="${height}" as="geometry"/></mxCell>`,
+      `<mxCell id="${prefix}${captionName}" value="${escapeXml(caption)}" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=22;fontStyle=1;fontColor=${captionColor};" vertex="1" parent="1"><mxGeometry x="${ox}" y="${oy}" width="${width}" height="${CAPTION_HEIGHT - 8}" as="geometry"/></mxCell>`,
     );
-    for (const entry of entries) {
-      if (entry.id === "0" || layers.has(entry.id)) continue;
-      const element = storyboardCell(entry, prefix, layers, ox, oy + CAPTION_HEIGHT);
-      applyFrameStyle(element, entry.id, frame, parents);
+    for (const entry of visible) {
+      const element = storyboardCell(entry, clones, ox, oy + CAPTION_HEIGHT);
+      applyFrameStyle(element, entry.id, frame, byId);
       parts.push(serializer.serializeToString(element as never));
     }
   });
