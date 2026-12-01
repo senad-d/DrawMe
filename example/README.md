@@ -13,6 +13,8 @@ The `.drawio` files are the editable sources of truth. Each has a final `.drawio
 
 The showcase follows the **Light**, **Dark**, and **Multi-color** presets in [`style-presets.md`](../assets/references/style-presets.md). Installation, extension architecture, and the detailed validation reference stay Light. User-flow colors encode roles, not arbitrary decoration; the cloud example uses the Dark accent for its main path and motion. The Git graph intentionally keeps its classic palette.
 
+See the [native readability comparison](../docs/decisions/readability-evidence/README.md) for before-and-after Journey renders, the unchanged Installation and Orders controls, and commands to reproduce the captures.
+
 ## Correctness and scope
 
 - Installation commands follow the version-matched Pi package/CLI documentation. Personal settings default to `~/.pi/agent/settings.json`; project settings require trust. `pi -e` starts a single invocation without changing settings, unlike persistent installation followed by `pi` or `/reload`.

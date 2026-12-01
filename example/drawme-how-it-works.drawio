@@ -38,19 +38,19 @@
         <mxCell id="legend-delivery" value="Delivery" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;spacing=0;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontColor=#64748B;fontSize=14;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry x="1402" y="40" width="130" height="28" as="geometry"/>
         </mxCell>
-        <mxCell id="step-1" value="1" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#3B82F6;strokeColor=none;" vertex="1" parent="prepare">
+        <mxCell id="step-1" value="1" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#1E3A8A;strokeColor=none;" vertex="1" parent="prepare">
           <mxGeometry x="40" y="40" width="34" height="34" as="geometry"/>
         </mxCell>
         <mxCell id="request" value="&lt;b&gt;Describe&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#1E3A8A&quot; style=&quot;font-size:18px&quot;&gt;&lt;font face=&quot;monospace&quot; style=&quot;font-size:18px&quot;&gt;/drawme &amp;lt;description&amp;gt;&lt;/font&gt;&lt;br&gt;Include formats + motion&lt;/font&gt;" style="rounded=1;absoluteArcSize=1;arcSize=11;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;spacing=20;fontFamily=Helvetica;fontSize=22;fontColor=#1E3A8A;fillColor=#EFF6FF;strokeColor=#3B82F6;strokeWidth=1.5;shape=manualInput;boundedLbl=1;size=26;" vertex="1" parent="prepare">
           <mxGeometry x="40" y="90" width="340" height="130" as="geometry"/>
         </mxCell>
-        <mxCell id="step-2" value="2" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#3B82F6;strokeColor=none;" vertex="1" parent="prepare">
+        <mxCell id="step-2" value="2" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#1E3A8A;strokeColor=none;" vertex="1" parent="prepare">
           <mxGeometry x="580" y="40" width="34" height="34" as="geometry"/>
         </mxCell>
         <mxCell id="check" value="&lt;b&gt;Plan&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#1E3A8A&quot; style=&quot;font-size:18px&quot;&gt;Check CLI · load references&lt;br&gt;Type · relationships · layout&lt;/font&gt;" style="rounded=1;absoluteArcSize=1;arcSize=12;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;spacing=20;fontFamily=Helvetica;fontSize=22;fontColor=#1E3A8A;fillColor=#EFF6FF;strokeColor=#3B82F6;strokeWidth=1.5;" vertex="1" parent="prepare">
           <mxGeometry x="580" y="90" width="340" height="130" as="geometry"/>
         </mxCell>
-        <mxCell id="step-3" value="3" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#3B82F6;strokeColor=none;" vertex="1" parent="prepare">
+        <mxCell id="step-3" value="3" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#1E3A8A;strokeColor=none;" vertex="1" parent="prepare">
           <mxGeometry x="1120" y="40" width="34" height="34" as="geometry"/>
         </mxCell>
         <mxCell id="author" value="&lt;b&gt;Author&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#1E3A8A&quot; style=&quot;font-size:18px&quot;&gt;.drawio is the source&lt;br&gt;XML · exact shapes · optional CLI&lt;/font&gt;" style="rounded=1;absoluteArcSize=1;arcSize=12;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;spacing=20;fontFamily=Helvetica;fontSize=22;fontColor=#1E3A8A;fillColor=#EFF6FF;strokeColor=#3B82F6;strokeWidth=1.5;shape=mxgraph.flowchart.document2;size=0.16;" vertex="1" parent="prepare">
@@ -59,19 +59,19 @@
         <mxCell id="v30" value="Mermaid conversion + ELK layout: draw.io 30.2.4+. Explicit export page selection: 32.4.1+." style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;spacing=0;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontColor=#64748B;fontSize=16;fontStyle=0;" vertex="1" parent="1">
           <mxGeometry x="80" y="492" width="900" height="30" as="geometry"/>
         </mxCell>
-        <mxCell id="step-4" value="4" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#8B5CF6;strokeColor=none;" vertex="1" parent="quality">
+        <mxCell id="step-4" value="4" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#4C1D95;strokeColor=none;" vertex="1" parent="quality">
           <mxGeometry x="620" y="50" width="34" height="34" as="geometry"/>
         </mxCell>
         <mxCell id="validate" value="&lt;b&gt;Validate&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4C1D95&quot; style=&quot;font-size:18px&quot;&gt;Every source revision&lt;br&gt;Fix errors · review warnings&lt;/font&gt;" style="rounded=1;absoluteArcSize=1;arcSize=12;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;spacing=20;fontFamily=Helvetica;fontSize=22;fontColor=#4C1D95;fillColor=#F5F3FF;strokeColor=#8B5CF6;strokeWidth=1.5;" vertex="1" parent="quality">
           <mxGeometry x="620" y="100" width="340" height="130" as="geometry"/>
         </mxCell>
-        <mxCell id="step-5" value="5" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#8B5CF6;strokeColor=none;" vertex="1" parent="quality">
+        <mxCell id="step-5" value="5" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#4C1D95;strokeColor=none;" vertex="1" parent="quality">
           <mxGeometry x="80" y="50" width="34" height="34" as="geometry"/>
         </mxCell>
         <mxCell id="review" value="&lt;b&gt;4-pass gated review&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#4C1D95&quot; style=&quot;font-size:18px&quot;&gt;Fit → placement → connections&lt;br&gt;Holistic typography + semantics&lt;/font&gt;" style="rounded=1;absoluteArcSize=1;arcSize=12;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;spacing=20;fontFamily=Helvetica;fontSize=22;fontColor=#4C1D95;fillColor=#F5F3FF;strokeColor=#8B5CF6;strokeWidth=1.5;" vertex="1" parent="quality">
           <mxGeometry x="80" y="100" width="340" height="130" as="geometry"/>
         </mxCell>
-        <mxCell id="step-6" value="6" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#10B981;strokeColor=none;" vertex="1" parent="1">
+        <mxCell id="step-6" value="6" style="ellipse;aspect=fixed;html=1;align=center;verticalAlign=middle;fontFamily=Helvetica;fontSize=15;fontStyle=1;fontColor=#FFFFFF;fillColor=#064E3B;strokeColor=none;" vertex="1" parent="1">
           <mxGeometry x="80" y="595" width="34" height="34" as="geometry"/>
         </mxCell>
         <mxCell id="export" value="&lt;b&gt;Deliver&lt;/b&gt;&lt;br&gt;&lt;font color=&quot;#064E3B&quot; style=&quot;font-size:18px&quot;&gt;PNG default · SVG / PDF / JPG&lt;br&gt;Retain .drawio · report issues&lt;/font&gt;" style="rounded=1;absoluteArcSize=1;arcSize=12;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;spacing=20;fontFamily=Helvetica;fontSize=22;fontColor=#064E3B;fillColor=#ECFDF5;strokeColor=#10B981;strokeWidth=1.5;shape=mxgraph.flowchart.document2;size=0.16;" vertex="1" parent="1">
@@ -95,7 +95,7 @@
         <mxCell id="e-validate-review" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#8B5CF6;strokeWidth=2;endArrow=blockThin;endFill=1;endSize=8;fontFamily=Helvetica;fontSize=15;fontColor=#64748B;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;entryX=1;entryY=0.5;" edge="1" parent="1" source="validate" target="review">
           <mxGeometry x="0" relative="1" as="geometry"><Array as="points"><mxPoint x="1060" y="710"/></Array></mxGeometry>
         </mxCell>
-        <mxCell id="e-review-export" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#10B981;strokeWidth=2;endArrow=blockThin;endFill=1;endSize=8;fontFamily=Helvetica;fontSize=15;fontColor=#64748B;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;entryX=1;entryY=0.5;" edge="1" parent="1" source="review" target="export">
+        <mxCell id="e-review-export" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#064E3B;strokeWidth=2;endArrow=blockThin;endFill=1;endSize=8;fontFamily=Helvetica;fontSize=15;fontColor=#64748B;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;entryX=1;entryY=0.5;" edge="1" parent="1" source="review" target="export">
           <mxGeometry x="0" relative="1" as="geometry"><Array as="points"><mxPoint x="520" y="710"/></Array></mxGeometry>
         </mxCell>
         <mxCell id="e-review-correct" value="finding; retries &lt; 8" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;strokeColor=#8B5CF6;strokeWidth=1.5;endArrow=blockThin;endFill=1;endSize=8;fontFamily=Helvetica;fontSize=15;fontColor=#64748B;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;entryX=0.5;entryY=0;" edge="1" parent="1" source="review" target="correct">

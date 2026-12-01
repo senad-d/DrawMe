@@ -74,6 +74,25 @@ describe("documentation examples", () => {
     }
   });
 
+  it.each([
+    ["source", () => example("drawme-how-it-works").cells],
+    ["embedded PNG", () => cellsById(pngGraph(readFileSync(resolve("example", "drawme-how-it-works.drawio.png"))))],
+  ] as const)("preserves the adopted journey colors in the %s", (_artifact, readCells) => {
+    const cells = readCells();
+    for (const [id, key, color] of [
+      ["step-1", "fillColor", "#1E3A8A"],
+      ["step-2", "fillColor", "#1E3A8A"],
+      ["step-3", "fillColor", "#1E3A8A"],
+      ["step-4", "fillColor", "#4C1D95"],
+      ["step-5", "fillColor", "#4C1D95"],
+      ["step-6", "fillColor", "#064E3B"],
+      ["e-review-export", "strokeColor", "#064E3B"],
+    ]) {
+      const token = cells.get(id)?.getAttribute("style")?.split(";").findLast((entry) => entry.startsWith(`${key}=`));
+      expect(token, `${id} ${key}`).toBe(`${key}=${color}`);
+    }
+  });
+
   it.each(pairedLabels)("gives the correct Mermaid/layout floor in %s", (name, keys) => {
     const { label } = example(name);
     const labels = keys.map(label).join(" ");
