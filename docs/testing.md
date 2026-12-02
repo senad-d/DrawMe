@@ -10,6 +10,7 @@ Run these checks from the repository root after installing the locked dependenci
 | ESLint | `npm run lint:eslint` | TypeScript and JavaScript covered by `eslint.config.js`; fails on warnings. |
 | Formatting | `npm run format:check` | LF endings, trailing whitespace, final newlines, and JSON syntax in the files selected by `scripts/format-check.mjs`. |
 | PNG unit tests | `npx vitest run tests/png.test.ts` | PNG metadata, chunk validation, and repair. |
+| Registered authoring contracts | `npx vitest run tests/integration.test.ts tests/documented-contracts.test.ts` | Offline `/drawme` journey, delivered guidance, and packaged references. |
 | Native renderer tests | `npx vitest run tests/integration-native.test.ts tests/native-artifacts.test.ts` | Preview and final exports, artifact contents, Mermaid conversion, and layout against the installed draw.io renderer. |
 | Package inventory | `npm run pack:dry-run` | Lists files npm would ship without writing a tarball. |
 | Package contents | `npm run check:pack` | Checks required and forbidden files and the local runtime import graph against the npm package manifest. |
