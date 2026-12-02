@@ -2,4 +2,4 @@
 "@senad-d/drawme": minor
 ---
 
-DrawMe guides Pi to read implementation sources before drawing and choose a layout suited to architecture, request flow, data, deployment or user journeys.
+DrawMe grounds code diagrams in relevant source and offers layouts tailored to five diagram purposes.
