@@ -488,7 +488,8 @@ describe("review and maintenance guidance", () => {
     for (const [source, guidance] of Object.entries({ README: section(readme, "The /drawme Workflow"), workflow: currentReview() })) {
       const policies = marked.lexer(guidance).flatMap((token) => token.type === "list" ? (token as Tokens.List).items.map(({ text }) => text) : []);
       const correction = prose(policies.find((text) => /^\*\*(?:Bound corrections|Correction limit)\*\*/i.test(text)) ?? "");
-      expect(correction, source).toMatch(/\bat most (?:eight|8) (?:correction retries|edit\s*→\s*validation\s*→\s*verification cycles)\b/i);
+      const cap = correction.match(/[^.;]*\bat most (?:eight|8) (?:correction retries|edit\s*→\s*validation\s*→\s*verification cycles)\b[^.;]*/i)?.[0] ?? "";
+      expect(cap, `${source} correction budget must apply to the whole review`).toMatch(/\b(?:in total|overall|(?:across|throughout|over|for) (?:the )?(?:(?:whole|entire|full) )?review|across all (?:review )?passes)\b/i);
       expect(correction, source).toMatch(/\binspection previews(?: \([^)]*\))? do not count (?:as retries|against the limit)\b/i);
       const approval = prose(policies.find((text) => /^\*\*No human gate\*\*/i.test(text)) ?? "");
       expect(approval, source).toMatch(/\bnever pauses?(?: to ask)? for approval\b/i);
