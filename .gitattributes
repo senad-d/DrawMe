@@ -6,3 +6,5 @@
 *.gif binary
 *.pdf binary
 *.gz binary
+
+docs/testing.md merge=union
