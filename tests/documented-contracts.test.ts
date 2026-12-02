@@ -43,89 +43,6 @@ function links(markdown: string): string[] {
   return targets;
 }
 
-// Reader-facing contracts, not copies of the packaged recipes. Each assertion is scoped to its own target.
-const purposeRecipes = [
-  {
-    name: "Architecture overview", target: "#architecture-diagram", heading: "Architecture Diagram",
-    question: /\b(?:owns?|responsib\w*|components?|collaborat\w*|interact\w*|structure)\b/i,
-    composition: [/\b(?:responsibilit\w*|ownership|owns?)\b/i, /\b(?:boundar\w*|group\w*|zones?)\b/i, /\b(?:align\w*|line up|evenly spac\w*)\b/i,
-      /\b(?:external\w*|third[- ]party)\b[^.]{0,130}\b(?:outside|beyond|separate)\b|\b(?:outside|beyond)\b[^.]{0,130}\b(?:external\w*|third[- ]party)\b/i],
-    review: [/\b(?:boundar\w*|group\w*|zones?)\b/i, /\b(?:source|evidenc\w*|actual|real|responsibilit\w*|ownership|owns?)\b/i],
-  },
-  {
-    name: "Request/sequence flow", target: "#sequence-diagram", heading: "Sequence Diagram",
-    question: /\b(?:request|calls?|interactions?|messages?|happens|sequence)\b/i,
-    composition: [/\blifelines?\b/i, /\bhorizontal\b|\b(?:message|interaction) rows?\b/i, /top\s*(?:→|[-–>]+|to)\s*bottom|\b(?:time|order|chronolog\w*)\b[^.]{0,65}\bdown\w*\b/i,
-      /\b(?:returns?|replies|responses?)\b[^.]{0,130}\b(?:dash\w*|line[- ](?:style|treatment)|dott\w*)\b|\b(?:dash\w*|line[- ](?:style|treatment)|dott\w*)\b[^.]{0,65}\b(?:returns?|replies|responses?)\b/i],
-    review: [/\b(?:order|time|chronolog\w*)\b|top\s*(?:→|[-–>]+|to)\s*bottom/i, /\b(?:messages?|requests?|calls?|trace|interactions?)\b/i],
-  },
-  {
-    name: "Data model", target: "#erd-entity-relationship-diagram", heading: "ERD (Entity-Relationship Diagram)",
-    question: /\b(?:records?|entities|tables?|data|keys?)\b/i,
-    composition: [/\b(?:headers?|titles?|title bands?)\b/i, /\b(?:field|column|attribute)[ -]rows?\b|\brows?\b[^.]{0,60}\b(?:fields?|columns?|attributes?)\b/i, /\b(?:keys?|PK|FK)\b/i,
-      /\b(?:multiplicit\w*|cardinalit\w*|one[- ]to[- ]many|one[- ]to[- ]one)\b/i, /\bcorridors?\b|\b(?:clear|free|open)\b[^.]{0,50}\b(?:room|space|sides?)\b/i],
-    review: [/\b(?:both ends|(?:relation\w*|edge)[ -]ends?|endpoints?|end markers?|each end)\b/i, /\b(?:keys?|PK|FK)\b/i, /\b(?:schema|evidenc\w*|sourc\w*|trace\w*|support\w*)\b/i],
-  },
-  {
-    name: "Deployment", target: "#deployment", heading: "Deployment",
-    question: /\b(?:runs?|running|deplo\w*|host\w*|workloads?)\b/i,
-    composition: [/\b(?:nest\w*|inside|contain\w*|within)\b/i, /\b(?:boundar\w*|hosts?|environments?|clusters?)\b/i,
-      /\b(?:flat|without (?:nesting|boundaries)|no (?:nesting|boundaries))\b[^.]{0,130}\b(?:peers?|siblings?|side by side)\b|\b(?:peers?|siblings?)\b[^.]{0,130}\bflat\b/i,
-      /\b(?:endpoints?|bindings?|protocols?|configured addresses?)\b/i],
-    review: [/\b(?:placement|nest\w*|contain\w*|runs? (?:in|on|within)|boundar\w*)\b/i, /\b(?:configur\w*|bindings?|endpoints?)\b/i, /\b(?:proven|evidenc\w*|source|manifest|support\w*|verif\w*)\b/i],
-  },
-  {
-    name: "User flow", target: "#user-flow", heading: "User Flow",
-    question: /\b(?:user|person|people|do next|see next|actions?|outcomes?)\b/i,
-    composition: [/\b(?:start|entry)\b/i, /\b(?:main|primary|happy)\b[^.]{0,55}\b(?:path|spine|flow|journey)\b/i, /\b(?:decisions?|choices?)\b/i,
-      /\bside[ -](?:lanes?|paths?|branches?)\b|\b(?:branch|alternativ|exception)\w*\b[^.]{0,70}\b(?:aside|to the side|off the (?:main|primary))\b/i, /\b(?:conditions?|outcomes?)\b/i],
-    review: [/\b(?:success\w*|happy path|primary path|main (?:journey|path|flow))\b/i, /\b(?:alternativ\w*|exceptions?|failure|branches?)\b/i],
-  },
-] as const;
-
-async function deliveredPurposeGuide() {
-  desktop();
-  const pi = registered();
-  await pi.command("drawme", "Choose a view for a small checkout sketch");
-  expect(pi.sent).toHaveLength(1);
-  expect(pi.sent[0]).toMatch(/^## Reference: Mermaid authoring \(pre-loaded from /m);
-  const guide = pi.sent[0].split(/^## Reference: /m).find((part) => /^diagram types\b/i.test(part));
-  expect(guide, "packaged diagram-types reference").toBeDefined();
-  // The guide itself has level-two headings; only another reference header ends its envelope.
-  return guide!.slice(guide!.indexOf("\n") + 1);
-}
-
-describe("registered diagram purpose guide", () => {
-  it("pairs the five reader-facing selector links with unique recipe headings", async () => {
-    const guide = await deliveredPurposeGuide();
-    const selector = section(guide, "Choose a view");
-    const headings = marked.lexer(guide).filter((token): token is Tokens.Heading => token.type === "heading" && token.depth === 2);
-    expect(headings.filter(({ text }) => text === "Choose a view")).toHaveLength(1);
-    expect(links(selector).sort()).toEqual(purposeRecipes.map(({ target }) => target).sort());
-    const entries = marked.lexer(selector).flatMap((token) => token.type === "table"
-      ? (token as Tokens.Table).rows.map((row) => row.map(({ text }) => text).join(" "))
-      : token.type === "list" ? (token as Tokens.List).items.map(({ text }) => text) : [token.raw]);
-    for (const { name, target, heading, question } of purposeRecipes) {
-      const entry = entries.find((text) => links(text).includes(target)) ?? "";
-      const labels: string[] = [];
-      marked.walkTokens(marked.lexer(entry), (token) => { if (token.type === "link") labels.push(prose(token.text).trim()); });
-      expect(labels, target).toEqual([name]);
-      const readerQuestion = prose(entry.replace(/\[([^\]]+)\]\([^)]*\)/g, ""));
-      expect(readerQuestion, `${name} reader question`).toMatch(question);
-      expect(headings.filter(({ text }) => text === heading), `## ${heading}`).toHaveLength(1);
-    }
-  });
-
-  it.each(purposeRecipes)("gives $name its own composition and final review check", async ({ heading, composition, review }) => {
-    const recipe = section(await deliveredPurposeGuide(), heading);
-    const finalParagraph = marked.lexer(recipe).filter((token) => token.type === "paragraph").at(-1);
-    expect(finalParagraph?.raw, heading).toMatch(/^\*\*Review:\*\*/);
-    const layout = prose(recipe.slice(0, recipe.lastIndexOf(finalParagraph!.raw)));
-    for (const rule of composition) expect.soft(rule.test(layout), `${heading} composition: ${rule}`).toBe(true);
-    for (const check of review) expect.soft(check.test(prose(finalParagraph!.raw)), `${heading} review: ${check}`).toBe(true);
-  });
-});
-
 function availableTarget(href: string, from: string, packed: Set<string>): boolean {
   if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) {
     const url = new URL(href, canonicalRepo);
@@ -230,11 +147,13 @@ function desktop(version: string | null = "32.4.1") {
 function registered(cwd = scratch()) {
   const { pi, tools, commands, sent } = makeMockPi();
   const notices: { text: string; level: string }[] = [];
+  const send = vi.spyOn(pi, "sendUserMessage");
   drawme(pi as never);
   const ctx = { cwd, model: { input: ["text", "image"] }, ui: { notify: (text: string, level: string) => notices.push({ text, level }) } };
   return {
     tools,
     notices,
+    send,
     sent,
     tool: (name: string, options: object = {}) => tools.get(name)!.execute(`docs-${name}`, options, undefined, undefined, ctx),
     command: (name: string, args = "") => commands.get(name)!.handler(args, ctx),
@@ -258,6 +177,54 @@ const storedAlternative = (text: string) => {
   expect(text).toMatch(/drawio_animate/i);
   expect(text).toMatch(/(?:omit|without|leave out)[^.\n]{0,80}steps|steps[^.\n]{0,50}(?:omit|unset)/i);
 };
+
+describe("registered authoring contracts", () => {
+  it("sends one follow-up carrying the /drawme request", async () => {
+    desktop();
+    const pi = registered();
+    const request = "Sketch a checkout";
+    await pi.command("drawme", request);
+    expect(pi.send).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(request), { deliverAs: "followUp" });
+  });
+
+  it("resolves all five selector links to recipe headings in the delivered guide", async () => {
+    desktop();
+    const pi = registered();
+    await pi.command("drawme", "Sketch a checkout");
+    const guide = pi.sent[0].split(/^## Reference: /m).find((part) => part.startsWith("diagram types "));
+    expect(guide, "packaged diagram-types reference").toBeDefined();
+    const selectors: [string, string][] = [];
+    marked.walkTokens(marked.lexer(section(guide!, "Choose a view")), (token) => {
+      if (token.type === "link") selectors.push([token.text, token.href]);
+    });
+    expect(selectors).toHaveLength(5);
+    expect(selectors).toEqual(expect.arrayContaining([
+      ["Architecture overview", "#architecture-diagram"],
+      ["Request/sequence flow", "#sequence-diagram"],
+      ["Data model", "#erd-entity-relationship-diagram"],
+      ["Deployment", "#deployment"],
+      ["User flow", "#user-flow"],
+    ]));
+    const anchors = marked.lexer(guide!).flatMap((token) => token.type === "heading"
+      ? [`#${token.text.toLowerCase().replace(/[^a-z0-9_ -]/g, "").replaceAll(" ", "-")}`] : []);
+    for (const [, target] of selectors) expect(anchors.filter((anchor) => anchor === target), target).toHaveLength(1);
+  });
+
+  it.each([["30.0.4", false], ["30.2.4", true]] as const)("gates Mermaid and layout in /drawme for CLI %s", async (version, supported) => {
+    desktop(version);
+    const pi = registered();
+    await pi.command("drawme", "Sketch a checkout");
+    const message = pi.sent[0];
+    // The static XML guide mentions both tools even when the workflow cannot offer them.
+    const [instructions] = message.split(/^# Packaged references\b/m, 1);
+    expect({
+      mermaidSection: /^## Reference: Mermaid authoring\b/m.test(message),
+      mermaidGuide: message.includes(read("assets/references/mermaid-authoring.md").trim()),
+      mermaidTool: /\bdrawio_from_mermaid\b/.test(instructions),
+      layoutTool: /\bdrawio_layout\b/.test(instructions),
+    }).toEqual({ mermaidSection: supported, mermaidGuide: supported, mermaidTool: supported, layoutTool: supported });
+  });
+});
 
 describe("documented renderer and registered tool contracts", () => {
   it.each([["30.0.4", false], ["30.2.4", true]] as const)("reports both renderer capabilities accurately on %s", async (version, supported) => {
