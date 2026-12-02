@@ -14,6 +14,12 @@ All notable changes to this project are documented here. The format is based on
 
 - Explicit raster sizes are now subject to the 6,000,000-pixel budget, including the border. `drawio_export` exposes `width` only; `height` is internal. See the [export reference](docs/reference.md#drawio_export) for format-specific sizing.
 
+## [0.3.0] - 2026-12-02
+
+- The README now illustrates how a prompt becomes an editable diagram and shareable exports, with the image and source included in the package.
+- The package now includes a testing guide listing repository checks, their commands, and what they verify.
+- DrawMe grounds code diagrams in relevant source and offers layouts tailored to five diagram purposes.
+
 ## [0.2.0] - 2026-12-01
 
 - Linux rendering requires an unprivileged user, explicit page selection requires draw.io 32.4.1 or later, and nondefault animation outputs use page-specific storyboard names.
