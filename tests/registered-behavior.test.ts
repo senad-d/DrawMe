@@ -636,14 +636,15 @@ describe("registered reader-first /drawme", () => {
     expect.soft(trace, "use the actual image to answer the reader task").toMatch(/\b(?:trace|read|answer|follow|identify)\b[^.!?]{0,130}\b(?:from|in|on|using) (?:the |this |an? |its )?(?:attached |fresh |actual )?(?:render(?:ed image)?|preview|image)\b/i);
     expect.soft(trace).toMatch(/\b(?:width|(?:intended|actual|target|delivery|display|reading|publication) size)\b/i);
     expect.soft(holistic, "re-read the answer then compare it against the requested facts").toMatch(/\b(?:answer|trace|reader(?:'s|’s)? (?:question|task))\b.{0,210}\b(?:compare|check|confirm|verify)\b[^.]{0,90}\b(?:facts|request(?:ed)?|correctness)\b/i);
-    const content = String.raw`\b(?:content|meaning|semantics|facts)\b`;
-    const route = String.raw`\b(?:paths?|rout(?:es?|ing)|connectors?|trace)\b`;
-    const legibility = String.raw`\b(?:legibility|typography|reading[- ]size|readability|labels? and roles?)\b`;
-    const priority = new RegExp([
-      `${content}.{0,170}?(?:→|then|before|next|second).{0,85}?${route}.{0,170}?(?:→|then|before|next|finally|third|last).{0,80}?${legibility}`,
-      `(?:in (?:this )?order|priority).{0,80}?${content}.{0,170}?${route}.{0,170}?${legibility}`,
-    ].join("|"), "i");
-    expect.soft(`${imageBranch} ${step(message, 6)}`, "repair priority is content → route → legibility").toMatch(priority);
+    const fixes = step(message, 6);
+    const remedy = fixes.split(/(?<=[.!?])\s+/).find((sentence) =>
+      /\b(?:content|meaning|semantics|facts)\b/i.test(sentence) && /\bfirst\b/i.test(sentence),
+    ) ?? "";
+    const clauses = remedy.split(/\s*(?:;|→|\bthen\b)\s*/i);
+    const content = clauses.findIndex((clause) => /\b(?:content|meaning|semantics|facts)\b/i.test(clause));
+    const route = clauses.findIndex((clause) => /\b(?:paths?|rout(?:es?|ing)|connectors?|trace)\b/i.test(clause));
+    const legibility = clauses.findIndex((clause) => /\b(?:legibility|typography|reading[- ]size|readability|labels? and roles?)\b/i.test(clause));
+    expect.soft(content >= 0 && content < route && route < legibility, "repair priority is content → route → legibility").toBe(true);
     expect.soft(`${imageBranch} ${step(message, 6)} ${step(message, 9)}`, "do not claim a width that was not actually inspected").toMatch(/(?:width|size)[^.]{0,150}(?:unverified|not (?:checked|inspected|seen|reviewed)|say so)|(?:unverified|not (?:checked|inspected|seen|reviewed))[^.]{0,100}(?:width|size)/i);
   });
 
@@ -719,7 +720,7 @@ describe("registered reader-first /drawme", () => {
     const c4 = prose(section(types, /^## C4 Model\b.*$/m));
     expect.soft(er).toMatch(/\b(?:PK|primary keys?)\b.*\b(?:FK|foreign keys?)\b/i);
     expect.soft(er).toMatch(/\b(?:cardinality|crow.s[- ]foot)\b/i);
-    expect.soft(er).toMatch(/\brow[- ]level\b/i);
+    expect.soft(er, "relationships attach at the relevant column rows").toMatch(/\brow[- ]level\b[^.]{0,80}\b(?:terminals?|anchors?|endpoints?)\b|\b(?:terminals?|anchors?|endpoints?)\b[^.]{0,80}\brows?\b|\bFK row\b[^.]{0,80}\b(?:key|PK) row\b/i);
     expect.soft(sequence).toMatch(/\blifelines?\b/i);
     expect.soft(sequence).toMatch(/\b(?:order|time)\b[^.]{0,65}top(?:[- ]to[- ]|\s*→\s*)bottom|top(?:[- ]to[- ]|\s*→\s*)bottom[^.]{0,65}\b(?:order|time)\b/i);
     expect.soft(sequence, "trace a message from sender to recipient").toMatch(/\b(?:sender|source)\b[^.]{0,100}\b(?:recipient|receiver|destination|target)\b/i);
@@ -752,7 +753,8 @@ describe("registered reader-first /drawme", () => {
     expect.soft(theme).toMatch(/\b18\s*(?:pt|points?)\b/i);
     expect.soft(theme).toMatch(/\b14\s*(?:pt|points?)\b[^.]{0,35}\bbold\b|\bbold\b[^.]{0,35}\b14\s*(?:pt|points?)\b/i);
     expect.soft(theme, "essential graphics against adjacent colors: 3:1").toMatch(threshold("(?:essential|meaningful) (?:graphical objects?|graphics?|non-text (?:objects?|graphics?)|arrows?|strokes?|connectors?)", "3"));
-    expect.soft(theme, "role cues are not conveyed by hue alone").toMatch(/(?:non[- ](?:colo[u]?r|hue)|(?:colo[u]?r|hue) alone|not (?:just|only|rely on) colou?r)[^.]{0,150}\b(?:labels?|names?|shapes?|patterns?|dash(?:es|ed)?)\b|\b(?:labels?|names?|shapes?|patterns?|dash(?:es|ed)?)\b[^.]{0,150}(?:non[- ](?:colou?r|hue)|(?:colou?r|hue) alone|not (?:just|only|rely on) colou?r)/i);
+    expect.soft(theme, "pair role colors with a second cue").toMatch(/\b(?:pair|reinforce|supplement)\b[^.]{0,70}\b(?:colou?r|hue)\b[^.]{0,110}\b(?:labels?|names?|shapes?|patterns?|dash(?:es|ed)?)\b/i);
+    expect.soft(theme, "roles can be distinguished without hue").toMatch(/\bwithout (?:relying on )?(?:colou?r|hue)\b|\bgr[ae]yscale\b|\b(?:colou?r|hue) alone\b/i);
     expect.soft(theme, "design guidance, not file conformance").toMatch(/(?:not|rather than|no)\b[^.]{0,130}\b(?:conformance|compliance|certif|guarantee)\w*/i);
   });
 });
@@ -833,6 +835,32 @@ describe("registered schemas, commands and diagnostics", () => {
         expect.soft(notice).toMatch(/layout/i);
         expect.soft(notice).toMatch(capable ? /\bsupported\b/i : /unsupported|not supported|unavailable/i);
         expect.soft(check.details).toMatchObject({ supportsMermaid: capable, supportsLayout: capable });
+      }
+      await pi.command("drawme", "Map the order workflow");
+      const message = String(pi.sendUserMessage.mock.lastCall?.[0]);
+      for (const [title, file] of [["diagram types", "diagram-types"], ["XML authoring", "xml-authoring"], ["style presets", "style-presets"]]) {
+        expect.soft(message).toMatch(new RegExp(`^## Reference: ${title} \\(pre-loaded from .*${file}\\.md`, "m"));
+      }
+      const body = message.split(/^# Packaged references\b/m, 1)[0];
+      if (capable) {
+        expect.soft(message).toMatch(/^## Reference: Mermaid authoring \(pre-loaded from/m);
+      } else {
+        expect.soft(message).not.toMatch(/^## Reference: Mermaid authoring\b/m);
+        if (fixtureVersion) {
+          const fallback = body.split(/^Failure handling:/m)[1] ?? "";
+          expect.soft(fallback, "author XML by hand instead of converting").toMatch(/[,.;]\s*hand[- ]author(?:\s+and\s+place)?\s+(?:the\s+)?XML\b/i);
+          expect.soft(fallback, "place the XML without native layout").toMatch(/[,.;]\s*(?:hand[- ]author\s+and\s+place|manually\s+place)\s+(?:the\s+)?XML\b|[,.;]\s*place\s+(?:the\s+)?XML\s+(?:manually|by hand)\b/i);
+          expect.soft(fallback, "continue ordinary rendering with the older Desktop").toMatch(/[.;]\s*(?:keep|continue)\s+validation,\s*(?:(?:pass[- ]based|visual)\s+)?review,?\s+and\s+final exports?\b/i);
+          expect.soft(body).not.toContain("`drawio_from_mermaid`");
+          for (const use of body.matchAll(/[^.\n]*`drawio_layout`[^.\n]*/g)) {
+            expect.soft(use[0], "direct native layout only when supported").toMatch(/\bonly\b[^.]*\bCLI supports\b/i);
+          }
+        } else {
+          const status = body.split("\n").find((line) => line.startsWith("1. **"));
+          expect.soft(status).toMatch(/author and validate the editable .*XML/i);
+          expect.soft(status).toMatch(/drawio_explain.*render is unverified/i);
+          expect.soft(status).toMatch(/skip conversion, layout, previews, visual review, and exports/i);
+        }
       }
       const converted = await pi.call("drawio_from_mermaid", { mermaid: "flowchart LR\n INLINE-->B" });
       const laidOut = await pi.call("drawio_layout", { input: join(session, "same.drawio"), preset: "verticalFlow" });
