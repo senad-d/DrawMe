@@ -475,11 +475,13 @@ describe("review and maintenance guidance", () => {
     renameSync(asset, join(cwd, "assets", "same bytes.md"));
     expect(run()).toMatchObject({ status: 1, stderr: expect.stringMatching(/bundled assets\/ changed/) });
     const row = /^\|\s*Bundled asset integrity\s*\|\s*`npm run check:golden`\s*\|([^|\r\n]+)\|/m.exec(read("docs/testing.md"));
-    const scope = prose(row?.[1] ?? "").trim();
+    const description = row?.[1] ?? "";
+    const scope = prose(description).trim();
     expect(scope).toMatch(/\bSHA-256\b/i);
     expect(scope).toMatch(/\brelative paths?\b/i);
     expect(scope).toMatch(/\bfile (?:content|bytes)\b/i);
     expect(scope).toMatch(/\bunder assets\/(?: only)?\.?$/i);
+    expect(description.match(/`[^`]+\/`/g)).toEqual(["`assets/`"]);
   });
 
   it("documents and delivers the eight-correction limit with no approval pause", () => {
