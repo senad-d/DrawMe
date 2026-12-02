@@ -284,11 +284,16 @@ describe("registered offline source-to-view workflow", () => {
     await usePortableRenderer(dir);
     await seedOrder(dir, "insertOrder", false);
     const { plan } = await deliveredWorkflow(dir, pi, orderQuestion);
-    instructions(plan, [
-      ["partial evidence: draw only the supported subset", /\b(?:partial\w*|part of|incomplete)\b[^.]{0,160}\b(?:draw|depict|show|include|author)\w*\b[^.]{0,85}\b(?:only|limit\w*)\b[^.]{0,80}\b(?:support\w*|ground\w*|evidenc\w*|known)\b/i],
-      ["partial evidence: name the missing or unverified fact", /\b(?:name|state|report|identify|call out|list)\b[^.]{0,110}\b(?:gaps?|omissions?|missing|unknown|unresolved|unsupported|unverified)\b/i],
-      ["partial evidence: do not invent the rest", /\b(?:omit|leave out|do not|never|don't)\b[^.]{0,110}\b(?:speculat\w*|invent\w*|guess\w*|unsupported|unproven)\b/i],
+    const supportedSubset = /\b(?:partial\w*|part of|incomplete)\b[^.]{0,160}\b(?:draw|depict|show|include|author)\w*\b[^.]{0,85}\b(?:only|limit\w*)\b[^.]{0,80}\b(?:support\w*|ground\w*|evidenc\w*|known)\b/i;
+    const partialStart = plan.search(supportedSubset);
+    // The following no-source instruction names missing evidence too, but returns no diagram.
+    const partial = partialStart < 0 ? "" : plan.slice(partialStart)
+      .split(/\n[ \t]*[-+*]\s+|[.!?]\s+(?:(?:if|when|with)\s+(?:there (?:is|are) )?(?:no|none)\b|without\s+(?:any\s+)?(?:source|evidence)\b)/i, 1)[0];
+    instructions(partial, [
+      ["partial evidence: draw only the supported subset", supportedSubset],
+      ["partial evidence: name the missing or unverified fact", /\b(?:name|state|report|identify|call out|list|note|disclose|mention|explain)\b[^.]{0,110}\b(?:gaps?|omissions?|omitted|left out|missing|unknown|unresolved|unsupported|unverified)\b/i],
     ]);
+    instructions(plan, [["partial evidence: do not invent the rest", /\b(?:omit|leave out|do not|never|don't)\b[^.]{0,110}\b(?:speculat\w*|invent\w*|guess\w*|unsupported|unproven)\b/i]]);
     const files = observedFileTools(dir);
     const tool = sessionTools(dir, pi);
     const request = fixtureRequest(await files.read("ui.ts"));
