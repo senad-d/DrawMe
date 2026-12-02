@@ -444,12 +444,13 @@ describe("review and maintenance guidance", () => {
     for (const command of commandNames) expect(manifest.scripts).toHaveProperty(command);
     const contributing = read("CONTRIBUTING.md");
     const list = [...section(contributing, /^The validation gate$/).matchAll(/^\d+\. `(npm (?:run )?[\w:-]+)`/gm)];
-    const maintainer = read("CLAUDE.md");
-    const testPaths = [...maintainer.matchAll(/\bvitest run (tests\/[\w./-]+\.test\.ts)/g)].map(([, path]) => path);
+    const commands = section(read("AGENTS.md"), "Commands");
+    const testPaths = [...commands.matchAll(/\bvitest run[ \t]+([^`\r\n]+)/g)]
+      .flatMap(([, args]) => args.match(/(?<!\S)tests\/[\w./-]+\.test\.ts(?=\s|$)/g) ?? []);
     expect(testPaths.length).toBeGreaterThan(0);
-    const problems = testPaths.filter((path) => !existsSync(path));
+    const problems = testPaths.filter((path) => !statSync(path, { throwIfNoEntry: false })?.isFile());
     expect({ order: list.map(([, step]) => step), missingTests: problems }).toEqual({ order: steps, missingTests: [] });
-    for (const doc of [section(readme, /^Development$/), section(contributing, /^Development setup$/), section(maintainer, /^Commands$/)]) {
+    for (const doc of [section(readme, /^Development$/), section(contributing, /^Development setup$/)]) {
       const line = doc.split("\n").find((row) => row.includes("npm run validate"));
       expect(line).toMatch(/golden.*lint.*tests?.*pack/i);
     }
@@ -465,6 +466,7 @@ describe("review and maintenance guidance", () => {
     const asset = join(cwd, "assets", "reference.md");
     writeFileSync(asset, "guide");
     expect(run("--update")).toMatchObject({ status: 0 });
+    expect(run()).toMatchObject({ status: 0 });
     writeFileSync(join(cwd, "example.drawio"), "outside the golden tree");
     expect(run()).toMatchObject({ status: 0, stdout: expect.stringMatching(/golden check OK/) });
     writeFileSync(asset, "edited guide");
@@ -472,19 +474,22 @@ describe("review and maintenance guidance", () => {
     writeFileSync(asset, "guide");
     renameSync(asset, join(cwd, "assets", "same bytes.md"));
     expect(run()).toMatchObject({ status: 1, stderr: expect.stringMatching(/bundled assets\/ changed/) });
-    const docs = prose(section(read("CLAUDE.md"), /^Commands$/));
-    expect(docs).toMatch(/SHA-256/i);
-    expect(docs).toMatch(/assets\//i);
-    expect(docs).not.toMatch(/immutable golden agent example/i);
+    const row = /^\|\s*Bundled asset integrity\s*\|\s*`npm run check:golden`\s*\|([^|\r\n]+)\|/m.exec(read("docs/testing.md"));
+    const scope = prose(row?.[1] ?? "").trim();
+    expect(scope).toMatch(/\bSHA-256\b/i);
+    expect(scope).toMatch(/\brelative paths?\b/i);
+    expect(scope).toMatch(/\bfile (?:content|bytes)\b/i);
+    expect(scope).toMatch(/\bunder assets\/(?: only)?\.?$/i);
   });
 
-  it("marks the old review checklist historical and links current eight-retry, no-approval guidance", () => {
-    const old = read("docs/visual-review-implementation-tasks.md").split(/^## Goal/m, 1)[0];
-    for (const guidance of [section(readme, /^The \/drawme Workflow$/), currentReview()]) {
-      expect(prose(guidance)).toMatch(/\b(?:eight|8)\b[^.]{0,100}\bretr/i);
-      expect(prose(guidance)).toMatch(/no human gate|never pause[^.]{0,100}approval|no approval pauses/i);
+  it("documents and delivers the eight-correction limit with no approval pause", () => {
+    for (const [source, guidance] of Object.entries({ README: section(readme, "The /drawme Workflow"), workflow: currentReview() })) {
+      const policies = marked.lexer(guidance).flatMap((token) => token.type === "list" ? (token as Tokens.List).items.map(({ text }) => text) : []);
+      const correction = prose(policies.find((text) => /^\*\*(?:Bound corrections|Correction limit)\*\*/i.test(text)) ?? "");
+      expect(correction, source).toMatch(/\bat most (?:eight|8) (?:correction retries|edit\s*→\s*validation\s*→\s*verification cycles)\b/i);
+      expect(correction, source).toMatch(/\binspection previews(?: \([^)]*\))? do not count (?:as retries|against the limit)\b/i);
+      const approval = prose(policies.find((text) => /^\*\*No human gate\*\*/i.test(text)) ?? "");
+      expect(approval, source).toMatch(/\bnever pauses?(?: to ask)? for approval\b/i);
     }
-    expect(old).toMatch(/historical|archived/i);
-    expect(links(old)).toEqual(expect.arrayContaining([expect.stringMatching(/(?:reference\.md|src\/workflow\.ts|README\.md#the-drawme-workflow)/i)]));
   });
 });
