@@ -4,23 +4,30 @@ When the user requests a specific diagram type, apply the matching preset below 
 
 Each preset ends with a **Review:** line — the type-specific defects to hunt during the visual review's holistic pass, on top of the generic fit, placement, connection, and typography checks.
 
-Read this file when:
-- The user names one of these diagram types (ERD, UML class, sequence, C4, architecture, ML/DL model, flowchart, SysML, BPMN, network topology, cross-functional/swimlane)
-- You're choosing shape vocabulary or layout direction for a new diagram
+## Choose a view
+
+Honor an explicitly requested view or notation, including the other presets in this catalogue. Otherwise use the primary question to choose one composition; don't try to answer all five in one drawing. For an implementation view, use the relevant code, schema, or configuration to establish what belongs in it. For a conceptual view, work from the description without claiming it depicts an implementation.
+
+- What is each part responsible for, and how do the parts interact? [Architecture overview](#architecture-diagram)
+- What happens during this request, and in what order? [Request/sequence flow](#sequence-diagram)
+- What records exist, and how do they relate? [Data model](#erd-entity-relationship-diagram)
+- Where does this run, and how are the running parts connected? [Deployment](#deployment)
+- What can the person do, and what do they see next? [User flow](#user-flow)
 
 ## ERD (Entity-Relationship Diagram)
 
-For SQL DDL, derive tables, primary keys, foreign keys, and crow's-foot relations from the schema before authoring. Mermaid ER conversion is suitable for a standard ERD if the CLI reports Mermaid support (draw.io 30.2.4 or newer); use XML with the styles below if conversion is unavailable or exact table styling or placement is required.
+Show the entities, fields, and associations that answer the question. Put the entity name in a strong header, then left-align field names and relevant types in evenly spaced rows. Keep related cards near each other, with aligned tops and a clear side corridor for field-level connectors. Omit irrelevant fields rather than shrinking text. The layout is structural: do not impose a time axis, flow arrows, or an accent path.
+
+Derive key roles, optionality, and multiplicity from constraints the schema actually establishes. Connect the relevant field rows on the facing sides when the relationship is field-based. For non-relational models or where a supported association has no established key or multiplicity, use a named association without those markers. Use Mermaid ER conversion only if supported and it preserves the needed field placement and end markers; otherwise place the cells in XML.
 
 | Element | Style | Notes |
 |---------|-------|-------|
-| Table | `shape=table;startSize=30;container=1;collapsible=1;childLayout=tableLayout;fixedRows=1;rowLines=0;fontStyle=1;strokeColor=#6c8ebf;fillColor=#dae8fc;` | Each table is a container |
-| Row (column) | `shape=tableRow;horizontal=0;startSize=0;swimlaneHead=0;swimlaneBody=0;fillColor=none;collapsible=0;dropTarget=0;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;fontSize=12;` | Child of table, `parent=tableId` |
-| PK column | Bold text: `fontStyle=1` on the row | Mark with `PK` prefix or key icon |
-| FK relationship | Dashed edge: `dashed=1;endArrow=ERmandOne;startArrow=ERmandOne;` | Use ER notation arrows |
-| Layout | TB, tables spaced 300px apart | Group related tables vertically |
+| Table | `shape=table;startSize=30;container=1;collapsible=1;childLayout=tableLayout;fixedRows=1;rowLines=0;fontStyle=1;` | Each table is a container |
+| Field row | `shape=tableRow;horizontal=0;startSize=0;swimlaneHead=0;swimlaneBody=0;fillColor=none;collapsible=0;dropTarget=0;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;align=left;fontSize=12;` | Child of table, `parent=tableId` |
+| Key field | `fontStyle=1` on the row | Mark supported roles with `PK` or `FK` text |
+| Association | `startArrow=none;endArrow=none;` for a named association without cardinality | For crow's-foot notation, set each supported end marker independently |
 
-**Review:** every column row fully readable inside its table; relationship lines meet tables at row level on the sides, never through the title band; ER end markers visible at both ends and clear of the table border; PK/FK markers present; relationship lines don't cross tables they don't join.
+**Review:** trace both relationship ends to the correct entity or field and each key or multiplicity marker to its constraint. Check for misleading one-to-one defaults, lines through headers, and obscured end markers; all field rows must be readable.
 
 ## UML Class Diagram
 
@@ -38,18 +45,19 @@ For SQL DDL, derive tables, primary keys, foreign keys, and crow's-foot relation
 
 ## Sequence Diagram
 
-Prefer Mermaid conversion for a standard sequence diagram only when the CLI reports Mermaid support (draw.io 30.2.4 or newer). Use the styles below for XML diagrams when conversion is unavailable or exact lifelines, activation bars, message placement, or interaction frames are required.
+Show the participants and messages needed to trace this request, not the complete component map. Put the initiator first, with participant headers aligned across the top on parallel lifelines. Give each evidenced interaction one horizontal message row; time runs top to bottom. Repeat the row gap, increasing it as needed for wrapped labels above their own arrows. Align calls from sender to recipient and show a return back to the caller only when the trace supports it. Label the action or meaningful payload/result, not just “request” or “response.”
+
+Use the lifelines and row positions to show order, not numbered badges. If emphasis helps, accent the interaction the question turns on; distinguish returns by dash and direction, not hue. Preserve the participant columns and message rows if using supported Mermaid conversion. If they cannot be preserved, place the editable XML directly; do not re-layout a sequence with ELK.
 
 | Element | Style | Notes |
 |---------|-------|-------|
 | Actor/Object | `shape=umlLifeline;perimeter=lifelinePerimeter;whiteSpace=wrap;html=1;container=1;collapsible=0;recursiveResize=0;outlineConnect=0;portConstraint=eastwest;` | Lifeline with dashed vertical line |
-| Sync message | `html=1;verticalAlign=bottom;endArrow=block;` | Solid line, filled arrowhead |
-| Async message | `html=1;verticalAlign=bottom;endArrow=open;dashed=1;` | Dashed line, open arrowhead |
-| Return message | `html=1;verticalAlign=bottom;endArrow=open;dashed=1;strokeColor=#999999;` | Grey dashed |
-| Activation box | `shape=umlFrame;whiteSpace=wrap;` on the lifeline | Narrow rectangle on lifeline |
-| Layout | LR, lifelines spaced 200px apart | Time flows top to bottom |
+| Sync message | `html=1;verticalAlign=bottom;endArrow=block;endFill=1;` | Solid line, filled arrowhead |
+| Async message | `html=1;verticalAlign=bottom;endArrow=open;dashed=0;` | Solid line, open arrowhead |
+| Return message | `html=1;verticalAlign=bottom;endArrow=open;dashed=1;` | Dashed line back to the caller |
+| Activation box | `shape=umlFrame;whiteSpace=wrap;` on the lifeline | Narrow rectangle; use only for the supported activation span |
 
-**Review:** lifelines parallel, evenly spaced, and long enough for every message; messages horizontal with each label just above its own arrow, touching nothing; message order reads top→bottom as the described flow; activation boxes span exactly the messages they cover; returns dashed and grey.
+**Review:** follow the request and its supported result down the page. Look for out-of-order rows, a call aimed at the wrong recipient, or an invented or reversed return. Each horizontal arrow should have a clear label above it and meet its lifelines at the intended row.
 
 ## C4 Model (System Context / Container / Component)
 
@@ -72,17 +80,19 @@ Use the styles below for C4 diagrams. A Mermaid C4 sketch works for a standard s
 
 ## Architecture Diagram
 
+Show the components that matter, what each owns, and how they collaborate. Put the entry point or consumer where the reader starts, then collaborating components and their dependencies in a clear left-to-right or top-to-bottom arrangement. Align peers inside labeled responsibility boundaries and keep known external dependencies outside. Group only by real boundaries; don't impose Client / API / Service / Data tiers or turn an overview into a numbered execution trace. Use [C4](#c4-model-system-context--container--component) when that notation is requested.
+
+Label boxes with a name and a short responsibility. Label directional connectors with domain verbs such as “queues jobs” or “reads settings” when those are the actual interactions. Use simple shapes and neutral groups; reserve emphasis for the component or interaction the reader came to understand.
+
 | Element | Style | Notes |
 |---------|-------|-------|
-| Layer/tier | `swimlane;startSize=30;` | Containers for grouping: Client / API / Service / Data |
-| Service | `rounded=1;whiteSpace=wrap;html=1;` + tier color | Use color palette by tier |
-| Database | `shape=cylinder3;whiteSpace=wrap;html=1;` | Green palette |
-| Queue/Bus | `rounded=1;whiteSpace=wrap;html=1;fillColor=#fff2cc;strokeColor=#d6b656;` | Yellow — place centrally for hub pattern |
-| Gateway/LB | `shape=mxgraph.aws4.resourceIcon;` or `rounded=1;` with orange | Orange palette |
-| External | `rounded=1;dashed=1;fillColor=#f5f5f5;strokeColor=#666666;` | Dashed border for external systems |
-| Layout | TB or LR by tier count; ≥4 tiers → TB | Hub nodes centered |
+| Responsibility boundary | `swimlane;startSize=30;` | Label the responsibility and keep the title band clear |
+| Component | `rounded=1;whiteSpace=wrap;html=1;` | Align peers and repeat their gaps |
+| Database | `shape=cylinder3;whiteSpace=wrap;html=1;` | Use only for an actual data store |
+| Queue/Bus | `rounded=1;whiteSpace=wrap;html=1;` | Center an actual hub when it shortens routes |
+| External | `rounded=1;dashed=1;` | Label it as external; don't depend on fill color |
 
-**Review:** every child fully inside its tier container with padding on all sides; tier titles not overlapped by children or edges; hub/bus nodes reachable with short direct edges; no edge passes through an unrelated service; colors match the legend.
+**Review:** can you explain what each boundary means in the source and what each arrow says the components do? Look for a plausible-looking but unsupported tier, a peer in the wrong group, or an arrow that substitutes proximity for a real interaction.
 
 ## ML / Deep Learning Model Diagram
 
@@ -200,6 +210,14 @@ Shared prefix (every node below): `fontColor=#0066CC;verticalAlign=top;verticalL
 
 **Review:** device labels below their icons, fully readable, and clear of links; every zone container fully encloses its devices with padding; link labels (interface/VLAN/CIDR) beside the line, never on it; tiers read top→bottom; no link passes through a device it doesn't terminate at.
 
+## Deployment
+
+Show deployable workloads and the configured connections that answer where they run. Use labeled containers for the actual environment, host, cluster, or service boundaries at the level the configuration establishes. Nest workloads as editable children of the correct boundary, with aligned peers, even insets, and a clear title band. A flat manifest gives you peers, not invented regions or tiers. Put known externals outside the boundary with a dashed border and an explicit label. Use [Network Topology](#network-topology) for supplementary device and zone notation if needed; vendor icons are optional.
+
+Use workload names and relevant runtime roles, not source directories or function calls. Leave routing space between boundaries and label each configured link with the established binding, endpoint, or protocol. Show direction only where the configuration establishes it; don't infer a port or draw a dependency as a live connection. Emphasize placement and any cross-boundary link central to the question, not a chronological main path.
+
+**Review:** verify each workload's containment and each configured link against its manifest or runtime configuration. Look for siblings shown as nested, environment boundaries that don't exist, and labels that add an unconfigured endpoint or port.
+
 ## Cross-Functional Flowchart (Swimlane)
 
 A flowchart split by **who does what** — one lane per role/department. Node vocabulary reuses the Flowchart preset below; only the container skeleton differs.
@@ -227,3 +245,11 @@ A flowchart split by **who does what** — one lane per role/department. Node vo
 | Layout | TB, 200px vertical gap | Decisions branch LR, merge back to center |
 
 **Review:** flow reads top→bottom without backtracking; every decision has labeled Yes/No branches leaving different sides, with each label beside its own line; merge-back edges route around nodes through free corridors; start and end shapes visually distinct from process steps.
+
+## User Flow
+
+Show one clear entry, the person's actions, what they see next, and the supported outcomes. Keep the primary journey on a single left-to-right or top-to-bottom axis with short action verbs and aligned, evenly spaced steps. Omit implementation hops and backend swimlanes unless requested. Borrow start/end, action, and decision shapes from [Flowchart](#flowchart-enhanced); use their shapes and labels to distinguish them even in Light.
+
+Put real decisions on the primary path. Route alternatives in separate side lanes, with each actual condition or outcome beside its own outgoing line. Rejoin only where the journeys really converge; otherwise give each its own named end state. Use arrowheads to show the next step and accent the primary journey when it helps it stand out. Keep a linear journey linear instead of inventing a branch or failure state.
+
+**Review:** start where the person starts and trace the primary path and each supported alternative to what they see next or where they end. Look for an unlabeled exit, a branch tied to the wrong condition, or an artificial merge that hides a distinct outcome.

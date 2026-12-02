@@ -13,16 +13,15 @@ Never switch themes on your own because a diagram type, a slide, or a README see
 ## Applying a theme
 
 - **Set the page background** on the model, for example `<mxGraphModel background="#FFFFFF" ...>`. Every export, the animated SVG, and the storyboard read it. DrawMe pins exported SVGs to the authored colors, so a viewer in dark mode never inverts a Light diagram or brightens a Dark one.
-- **One primary path.** Draw the main flow with the accent edge style (thicker, accent color) and every secondary connection with the neutral edge style. The reader should see the story before reading a label.
-- **Accent with restraint.** In Light and Dark, the accent marks only the main path, numbered step badges, and the one or two nodes the diagram is about. Everything else is neutral.
-- **Hierarchy through type.** Put a title (28px bold) and a one-line subtitle (16px, muted) top-left as `text` cells. Node labels use a bold name plus a muted detail line: `value="&lt;b&gt;API&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:12px&quot; color=&quot;#64748B&quot;&gt;Process request&lt;/font&gt;"` (use the theme's muted color).
-- **Shape language.** Rounded corners with a fixed radius (`absoluteArcSize=1;arcSize=12;`), 1.5px strokes, no `shadow=1` (draw.io's shadow is heavy and dated), generous inner padding (`spacing=12;`). Keep peer nodes the same size.
-- **Containers recede.** Zones and groups use a near-background tint, a hairline stroke, and a small title at the top-left. They never compete with the nodes they hold.
-- **Numbered steps.** For a sequence, put a 28×28 accent badge with the number beside each step instead of numbering inside the label.
-- **Whitespace is part of the design.** Keep the spacing table from the XML authoring reference, align everything to a 10px grid, and run `drawio_fit_canvas`.
-- **Edge labels** use the page background as `labelBackgroundColor` so they sit cleanly on lines.
-- **Icons.** Prefer official vendor icons from `drawio_shapesearch` at a consistent size (48×48 inside or beside a node). Never mix icon families in one diagram.
-- **Legend.** Light and Dark need none unless the accent needs explaining. Multi-color lists exactly the roles used.
+- **Accent with restraint.** Follow the view in [Diagram Type Presets](diagram-types.md#choose-a-view). Accent the subject, a key relationship, or a genuine primary journey; keep other connections neutral. Do not invent a main path for a data model or deployment map. Preserve structural connector styles such as dashed returns and ER end markers when applying theme colors.
+- **Hierarchy through type.** Use one family (Helvetica by default). Put a title (28px bold) and, when useful, a one-line subtitle (16px, muted) top-left as `text` cells. Lead node labels with the name (14px); add detail only if useful (12px), e.g. `value="&lt;b&gt;API&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:12px&quot; color=&quot;#64748B&quot;&gt;Process request&lt;/font&gt;"` (use the theme's muted color).
+- **Shape language.** Use rounded corners (`absoluteArcSize=1;arcSize=12;`) for ordinary boxes, 1.5px strokes, no `shadow=1`, and generous inner padding (`spacing=12;`). Keep notation-specific shapes and size peers consistently without clipping their labels.
+- **Containers recede.** Zones and groups use a near-background tint, a hairline stroke, and a small title at the top-left. Distinguish groups by boundary and label, not tint alone.
+- **Numbered steps.** A 28×28 accent badge can mark an explicitly numbered step in a flow. Leave badges off sequence messages: row position shows their order.
+- **Whitespace is part of the design.** Follow [XML layout tips](xml-authoring.md#layout-tips) for grid alignment, spacing, and fitting the canvas to the selected composition.
+- **Edge labels.** Offset text from the line and set `labelBackgroundColor` to the actual background behind the label (page or container). Inspect muted detail and edge labels for contrast; do not rely on color alone for meaning.
+- **Icons.** When icons help, prefer official vendor icons from `drawio_shapesearch` at a consistent size (48×48 inside or beside a node). Never mix icon families in one diagram.
+- **Legend.** Light and Dark need none unless a visual convention needs explaining. Multi-color lists exactly the roles used.
 
 ## Light (default)
 
@@ -86,9 +85,9 @@ Keep the Light or Dark base (background, text, edges, containers, badges) and co
 
 Motion follows the theme: `drawio_animate` uses the theme accent for `highlight` and `travel` by default (`#2563EB` on a light page, `#60A5FA` on a dark one). Pass `color` only to match a Multi-color role. The motion should explain the diagram, not decorate it:
 
-- **Tell the story in order.** Reveal the title, then the first actor, then each hop of the main path: `popIn` or `slideIn` the node, `drawIn` the connector to the next node, `popIn` that node. Reveal containers before their children.
+- **Reveal structure before detail.** Reveal the title and containers before their children. For a real flow, use its established order: `popIn` or `slideIn` the node, `drawIn` its connector, then `popIn` the next node. For a structural view, reveal groups and associations without implying execution order.
 - **Cascade peers.** Reveal a row of similar nodes in one step with `stagger` 80–150ms rather than one step per node.
-- **Show traffic after structure.** Once everything is visible, `travel` dots along the main path (use `parallel` to run several hops as a pipeline), then `highlight` the focus node.
+- **Show traffic only where it exists.** Once everything is visible, `travel` dots along the actual flow (use `parallel` for concurrent hops), then `highlight` the focus node. Do not animate traffic along a structural association.
 - **Focus by dimming.** `dim` everything except the part being explained, then `fadeIn` it back.
 - **Pace for reading.** Entrances 400–700ms, connector draw-in 600–1000ms, a 300–600ms `wait` after each logical group, and a loop `hold` of 1500–2500ms so the final state can be read. Keep one full loop under about 15 seconds.
-- **Restraint.** Animate the primary path and its nodes; leave legends and annotations static or reveal them once at the end.
+- **Restraint.** Animate only the part being explained; leave legends and annotations static or reveal them once at the end.

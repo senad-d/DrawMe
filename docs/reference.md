@@ -35,11 +35,15 @@ Commands are user-facing shortcuts. Use the model-callable tools when you need e
 
 | Command | Functionality |
 | --- | --- |
-| `/drawme <description>` | Starts the full autonomous workflow: check, plan, author, validate, gated multi-pass visual review (fit/sizing → element placement → connections → holistic confirmation), and final export — no human intervention once started. The command pre-resolves the draw.io CLI and embeds the diagram-types, XML-authoring, style-presets, and (when conversion is supported) Mermaid references into the injected message, so the run starts without tool calls or file reads; only the troubleshooting reference is read on demand. |
+| `/drawme <description>` | Starts the autonomous [authoring workflow](../README.md#the-drawme-workflow): check, source-grounded planning where applicable, author, validate, gated multi-pass review, and final export when available. |
 | `/drawme-check` | Displays the detected draw.io path, version, and whether Mermaid import and `--layout` are supported, or explains why the CLI is unavailable. |
 | `/drawme-export <file> [png\|svg\|animated-svg\|pdf\|jpg]` | Performs a final export of an existing `.drawio`; format defaults to PNG. `animated-svg` verifies native connector flow or a portable native page sequence. For stored DrawMe motion, call `drawio_animate` with `input` and omit `steps`. |
 
-If Pi is already responding, `/drawme` queues the workflow as a follow-up.
+`/drawme` resolves the draw.io CLI and sends one follow-up with the status and the diagram-types, XML-authoring, style-presets, and (when conversion is supported) Mermaid references. Pi need not reread preloaded references; a failed preload still has a read fallback, and the troubleshooting reference stays on demand. Project source is not part of the preload.
+
+For implementation requests, Pi reads the relevant source in Plan, records the evidence for each claim, and draws only what the source supports. If no useful subset is supported, the reply explains what is missing instead of creating an implementation diagram. Source read into Pi may enter the configured model's context. Conceptual requests use the supplied description without unrelated reads. An explicit view wins; otherwise the [purpose guide](../assets/references/diagram-types.md#choose-a-view) selects a composition by the reader's question.
+
+With or without an attached preview, review compares implementation claims with the source before final export. If no validated version passes that check, Pi reports the limitation instead of delivering an implementation diagram. When no preview image is attached, structural review uses `drawio_validate`, `drawio_explain`, and the editable XML for facts the explanation omits. It flags facts that remain unverified and does not claim that pixels were inspected. The reply names key source locations and consequential gaps for implementation views.
 
 `/drawme-export` intentionally exposes only the source path and format. Use `drawio_export` for output naming, dimensions, border, transparency, embedding, page selection, or animation mode. The command uses whitespace-separated arguments and is unsuitable for paths containing spaces.
 
@@ -346,7 +350,7 @@ Use for standard structure-first diagrams without precise draw.io styling requir
 - gantt charts;
 - mind maps.
 
-Do not choose Mermaid conversion when the requested artifact needs official vendor icons, exact UML/BPMN styles, custom containers or swimlanes, precise coordinates, explicit edge waypoints, or multi-page drill-down behavior.
+Do not choose Mermaid conversion when it cannot preserve the chosen composition or when the requested artifact needs official vendor icons, exact UML/BPMN styles, custom containers or swimlanes, precise coordinates, explicit edge waypoints, or multi-page drill-down behavior.
 
 The conversion already lays out the graph. Never run `drawio_layout` afterward.
 
@@ -384,7 +388,7 @@ Repositions nodes and routes edges on the first page of an XML-authored `.drawio
 | `radialTree` | Tree arranged around a center. |
 | `organic` | Force-directed network or mind-map-like layout. |
 
-Use this tool for large or graph-heavy hand-authored XML, typically above approximately 15 nodes. Unknown presets are rejected because unsupported values can open a modal dialog and hang a headless process.
+Use this tool for large or graph-heavy hand-authored XML when repositioning preserves the chosen composition. Do not use it to reposition sequence lifelines or message rows. Unknown presets are rejected because unsupported values can open a modal dialog and hang a headless process.
 
 ```text
 drawio_layout({
@@ -480,9 +484,9 @@ drawio_open({ "path": "architecture.drawio" })
 
 | Requirement | Recommended path |
 | --- | --- |
-| Standard diagram with no custom styling and Mermaid support | Mermaid → `drawio_from_mermaid`. |
-| Vendor icons, exact UML/BPMN notation, custom styling, swimlanes, containers, precise routing, or multi-page output | Hand-authored uncompressed XML plus `drawio_shapesearch`. |
-| Large hand-authored graph and layout support | Rough XML → `drawio_layout`. |
+| Standard diagram with no custom styling, Mermaid support, and a composition conversion can preserve | Mermaid → `drawio_from_mermaid`. |
+| Precise placement or routing, custom notation or containers, vendor icons, or multi-page output | Hand-authored uncompressed XML; use `drawio_shapesearch` if needed. |
+| Large hand-authored graph and layout support, where repositioning preserves the composition | Rough XML → `drawio_layout`. |
 | CLI unavailable or missing conversion/layout support | Hand-authored XML; validation and shape search remain available. |
 | Existing diagram must be understood | `drawio_explain`, then inspect the source XML. |
 | Existing diagram only needs validation | `drawio_validate`; no CLI check is necessary. |
@@ -523,7 +527,7 @@ DrawMe does not expose a single natural-language-to-file tool. Author or edit Me
 Use these packaged references when additional notation or XML detail is needed:
 
 - [`../assets/references/xml-authoring.md`](../assets/references/xml-authoring.md) — XML cells, containers, edges, palette, and spacing;
-- [`../assets/references/diagram-types.md`](../assets/references/diagram-types.md) — notation-specific shapes and layout conventions;
+- [`../assets/references/diagram-types.md`](../assets/references/diagram-types.md) — purpose selector, composition and review recipes, and notation-specific shapes;
 - [`../assets/references/mermaid-authoring.md`](../assets/references/mermaid-authoring.md) — Mermaid syntax and conversion guidance;
 - [`../assets/references/troubleshooting.md`](../assets/references/troubleshooting.md) — rendering and platform failure patterns.
 
