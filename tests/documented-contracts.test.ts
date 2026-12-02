@@ -303,6 +303,85 @@ const currentReview = () => drawmeWorkflow("a small sketch", "assets/references"
   diagramTypes: null, xmlAuthoring: null, stylePresets: null, mermaidAuthoring: null,
 });
 
+describe("reader-first workflow guidance", () => {
+  const body = currentReview().split("# Packaged references", 1)[0];
+  const step = (start: string, end: string) => prose(body.slice(body.indexOf(start), body.indexOf(end)));
+
+  it("sets the reading task and delivery width before authoring", () => {
+    const plan = step("2. **Plan**", "3. **Author**");
+    expect(plan).toMatch(/\bsubject\b.*\baudience\b.*\breader question\b.*\bexpected trace\b.*\bdisplay width\b/i);
+    expect(plan).toMatch(/assum\w+.*proceed/i);
+    expect(plan).not.toMatch(/\b820\b/);
+  });
+
+  it("preserves requested facts and notation when fixing meaning", () => {
+    const author = step("3. **Author**", "4. **Validate");
+    expect(author).toMatch(/title.*type and scope.*responsibility.*ambiguous arrows.*action/i);
+    expect(author).toMatch(/C4 level.*ER keys and cardinality.*sequence order.*requested facts/i);
+    const fix = step("6. **Fix", "7. **Correction limit**");
+    expect(fix).toMatch(/content or notation first.*lost.*path.*label or role.*legibility/i);
+  });
+
+  it("keeps the native graph editable without a second layout after Mermaid", () => {
+    const author = step("3. **Author**", "4. **Validate");
+    expect(author).toMatch(/editable.*native cells|native cells.*editable/i);
+    expect(author).toMatch(/drawio_layout.*only.*hand-authored XML/i);
+    expect(author).toMatch(/never.*second layout.*Mermaid/i);
+    expect(author).toMatch(/do not.*arbitrary.*settings.*native styles/i);
+  });
+
+  it("fixes a lost connection locally unless branch order causes interleaving", () => {
+    const routing = step("Pass 2 —", "Pass 4 —");
+    expect(routing).toMatch(/align peers.*channels.*lines and labels/i);
+    expect(routing).toMatch(/local.*parallel.*waypoint.*before moving/i);
+    expect(routing).toMatch(/only.*interleav.*layered/i);
+    expect(routing).toMatch(/bend.*rather than.*through.*unrelated/i);
+  });
+
+  it("repairs label and role legibility without abandoning the requested theme", () => {
+    const sizing = step("Pass 1 —", "Pass 2 —");
+    expect(sizing).toMatch(/grow.*boxes.*before.*canvas/i);
+    const holistic = step("Pass 4 —", "**Image NOT attached**");
+    expect(holistic).toMatch(/actual.*backgrounds.*muted.*secondary/i);
+    expect(holistic).toMatch(/size and weight.*hierarchy.*(?:name|shape|line pattern).*theme/i);
+  });
+
+  it("reads the rendered answer at delivery width before checking the facts", () => {
+    const visual = step("5. **Visual review", "**Image NOT attached**");
+    expect(visual).toMatch(/attached.*intended (?:display )?width/i);
+    const connections = step("Pass 3 —", "Pass 4 —");
+    expect(connections).toMatch(/from the image.*source.*destination.*action or condition/i);
+    const holistic = step("Pass 4 —", "**Image NOT attached**");
+    expect(holistic).toMatch(/read every label.*trace.*only then.*requested facts/i);
+  });
+
+  it("compares complete same-graph layouts without mistaking validation for a reading verdict", () => {
+    const fix = step("6. **Fix", "7. **Correction limit**");
+    expect(fix).toMatch(/complete.*same graph.*hold.*fixed/i);
+    expect(fix).toMatch(/route-through.*crossing.*overlap.*anchor.*separate.*render/i);
+    expect(fix).toMatch(/symmetry.*node count.*lower score.*\balone\b/i);
+    expect(fix).toMatch(/retain the original validated source/i);
+  });
+
+  it("reports missing image or actual-size inspection as unverified, with a structural read-back", () => {
+    const visual = step("5. **Visual review", "6. **Fix");
+    expect(visual).toMatch(/width.*cannot.*assess.*drawio_validate.*drawio_explain.*unverified/i);
+    const noImage = step("**Image NOT attached**", "6. **Fix");
+    expect(noImage).toMatch(/unknown.*skip the visual passes.*drawio_validate.*drawio_explain.*unverified/i);
+  });
+
+  it("shares only editable source and recovery guidance when Desktop is absent", () => {
+    const cli = step("1. **CLI status", "2. **Plan**");
+    expect(cli).toMatch(/author and validate.*\.drawio.*drawio_explain.*recovery guidance.*source path/i);
+    expect(cli).toMatch(/skip conversion, layout, previews, visual review, and exports/i);
+  });
+
+  it("adds companion prose to the final response only for requested web publication", () => {
+    const final = step("9. **Final export**", "Failure handling:");
+    expect(final).toMatch(/only (?:when|if).*web publication.*final response.*identification.*essential directed relationships/i);
+  });
+});
+
 describe("review and maintenance guidance", () => {
   it("documents the text failure indicators seen at the tool boundary", async () => {
     desktop();
