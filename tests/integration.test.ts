@@ -4,11 +4,13 @@ import { afterEach, describe, it, expect, vi } from "vitest";
 import { writeFile, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { createReadTool, createWriteTool } from "@earendil-works/pi-coding-agent";
-import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
 import drawme from "../src/index";
 import { AUTOMATIC_CORRECTION_LIMIT } from "../src/workflow";
 import { makeMockPi, SAMPLE_DIAGRAM, textOf, TINY_PNG, withTempDir } from "./fixtures";
+import {
+  diagram, exportOrder, fitAndValidate, fixtureRequest, messageRow, observedFileTools,
+  orderSequence, seedOrder, sequenceCells, swapMessageRows, writeOrderSequence,
+} from "./order-authoring-fixture";
 
 const FAKE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="100px" height="50px" viewBox="0 0 100 50"/>';
 const VISION_MODEL = { input: ["text", "image"] };
@@ -168,7 +170,6 @@ describe("extension registration", () => {
 });
 
 const orderQuestion = "What happens when Place order submits a request in the implementation? Trace ui.ts through route.ts to storage.";
-const diagram = "order.drawio";
 
 async function deliveredWorkflow(dir: string, { commands, send, sent }: ReturnType<typeof register>, question: string) {
   await commands.get("drawme")!.handler(question, { cwd: dir });
@@ -187,109 +188,10 @@ function instructions(text: string, checks: [string, RegExp][]) {
   for (const [label, pattern] of checks) expect.soft(pattern.test(normalized), label).toBe(true);
 }
 
-async function seedOrder(dir: string, operation = "insertOrder", withStore = true) {
-  const files = {
-    "ui.ts": `export const action = "Place order";
-export async function placeOrder(itemId: string) {
-  const response = await fetch("/orders", { method: "POST", body: JSON.stringify({ itemId }) });
-  return response.status === 201 ? "Receipt" : "Try again";
-}`,
-    "route.ts": `import { insertOrder, saveOrder } from "./store";
-export function postOrder(itemId: string) {
-  const orderId = ${operation}(itemId);
-  return { status: 201, body: { orderId } };
-}`,
-    "store.ts": `declare const orders: { insert: (row: { itemId: string }) => { id: string } };
-export function insertOrder(itemId: string) { return orders.insert({ itemId }).id; }
-export function saveOrder(itemId: string) { return orders.insert({ itemId }).id; }`,
-    "schema.sql": `CREATE TABLE items (id TEXT PRIMARY KEY);
-CREATE TABLE orders (id TEXT PRIMARY KEY, item_id TEXT NOT NULL REFERENCES items(id));`,
-    "compose.yaml": `services:
-  orders-api:
-    image: orders-api
-    command: ["orders-api", "route.ts#postOrder"]
-    environment:
-      ORDERS_DB_HOST: orders-db
-  orders-db:
-    image: postgres`,
-  };
-  await Promise.all(Object.entries(files).filter(([name]) => withStore || name !== "store.ts")
-    .map(([name, text]) => writeFile(join(dir, name), `${text}\n`)));
-}
-
-function observedFileTools(dir: string) {
-  const read = createReadTool(dir);
-  const write = createWriteTool(dir);
-  const events: string[] = [];
-  return {
-    events,
-    async read(path: string) {
-      events.push(`read:${path}`);
-      const { content: [first] } = await read.execute(`read:${path}`, { path });
-      if (first?.type !== "text") throw new Error(`Expected readable text from ${path}`);
-      return first.text;
-    },
-    async write(path: string, content: string) {
-      events.push(`write:${path}`);
-      await write.execute(`write:${path}`, { path, content });
-    },
-  };
-}
-
-const fixtureRequest = (ui: string) => {
-  const [, endpoint, method] = /fetch\("(\/[\w/]+)", \{ method: "([A-Z]+)"/.exec(ui)!;
-  return `${method} ${endpoint}`;
-};
-
-// A small acting author, not a model, source parser, or rendering engine. Labels come from the tool results.
-function orderSequence(request: string, storeCall?: string) {
-  const participants = ["Order UI", "Order route", ...(storeCall ? ["Order store"] : [])];
-  const lifelines = participants.map((label, i) => `<mxCell id="participant-${i}" value="${label}" vertex="1" parent="1" style="shape=umlLifeline;perimeter=lifelinePerimeter;">
-  <mxGeometry x="${40 + 300 * i}" y="40" width="120" height="220" as="geometry"/></mxCell>`);
-  const message = (from: number, to: number, label: string, row: number) => `<mxCell id="message-${from}" value="${label}" edge="1" parent="1" source="participant-${from}" target="participant-${to}"
-  style="endArrow=block;verticalAlign=bottom;exitX=0.5;entryX=0.5;exitY=${row};entryY=${row};exitPerimeter=0;entryPerimeter=0;"><mxGeometry relative="1" as="geometry"/></mxCell>`;
-  return `<mxfile><diagram name="Order request"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
-  ${lifelines.join("\n")}${message(0, 1, request, 0.35)}${storeCall ? message(1, 2, storeCall, 0.65) : ""}
-</root></mxGraphModel></diagram></mxfile>`;
-}
-
-async function writeOrderSequence(files: ReturnType<typeof observedFileTools>) {
-  const request = fixtureRequest(await files.read("ui.ts"));
-  const route = await files.read("route.ts");
-  const store = await files.read("store.ts");
-  const [, operation, data] = /export function postOrder\(\w+: string\) \{\s*const orderId = (\w+)\((\w+)\);/.exec(route)!;
-  expect(store).toContain(`function ${operation}(${data}: string) { return orders.insert({ ${data} }).id; }`);
-  await files.write(diagram, orderSequence(request, `${operation}(${data})`));
-}
-
 const sessionTools = (dir: string, { tools }: ReturnType<typeof register>) => (name: string, options: object = {}) =>
   tools.get(name)!.execute(`offline-${name}`, options, undefined, undefined, { cwd: dir, model: TEXT_ONLY_MODEL });
 
-async function fitAndValidate(tool: ReturnType<typeof sessionTools>, dir: string, input = diagram) {
-  const validate = async () => expect((await tool("drawio_validate", { input })).details).toMatchObject({ complete: true, errors: [] });
-  await validate();
-  const fit = await tool("drawio_fit_canvas", { input });
-  expect(textOf(fit.content[0])).toContain(`Wrote ${join(dir, input)}`);
-  await validate();
-}
-
-const sequenceCells = (xml: string) => {
-  const doc = new DOMParser().parseFromString(xml, "text/xml");
-  const cells = Array.from(doc.getElementsByTagName("mxCell"));
-  const edges = cells.filter((cell) => cell.getAttribute("edge") === "1");
-  const endpoint = (id: string | null) => cells.find((cell) => cell.getAttribute("id") === id)?.getAttribute("value");
-  return { doc, cells, edges, relations: edges.map((edge) => [endpoint(edge.getAttribute("source")), edge.getAttribute("value"), endpoint(edge.getAttribute("target"))]) };
-};
-
 const usePortableRenderer = async (dir: string) => vi.stubEnv("DRAWME_DRAWIO_BINARY", await makePortableCli(dir, { render: renderImage(FAKE_SVG) }));
-
-async function exportOrder(tool: ReturnType<typeof sessionTools>, dir: string) {
-  const output = join(dir, "order.svg");
-  const result = await tool("drawio_export", { input: diagram, output: "order.svg", format: "svg", mode: "final" });
-  expect(textOf(result.content[0])).toContain(`Exported ${output}`);
-  expect(result.details).toMatchObject({ output, mode: "final", imageAttached: false });
-  expect(new DOMParser().parseFromString(await readFile(output, "utf8"), "image/svg+xml").documentElement?.localName).toBe("svg");
-}
 
 describe("registered offline source-to-view workflow", () => {
   it("requires implementation evidence and a purpose plan before authoring, then reviews source claims", () => withRegistered(async (dir, pi) => {
@@ -323,8 +225,11 @@ describe("registered offline source-to-view workflow", () => {
     expect(files.events).toEqual(["read:ui.ts", "read:route.ts", "read:store.ts", `write:${diagram}`]);
     await fitAndValidate(tool, dir);
     const { relations } = sequenceCells(await files.read(diagram));
-    expect(relations.filter(([from, , to]) => from === "Order route" && to === "Order store"))
-      .toEqual([["Order route", `${operation}(itemId)`, "Order store"]]);
+    expect(relations).toEqual([
+      ["Order UI", "POST /orders", "Request target"],
+      ["Order route", `${operation}(itemId)`, "Order store"],
+      ["Order store", "id", "Order route"],
+    ]);
     expect(relations.some(([, label]) => label?.includes(unused))).toBe(false);
     const explanation = textOf((await tool("drawio_explain", { input: diagram })).content[0]);
     expect(explanation).toContain(`Order route —${operation}\\(itemId\\)→ Order store`);
@@ -358,28 +263,20 @@ describe("registered offline source-to-view workflow", () => {
     expect(preview.content.map(({ type }) => type)).toEqual(["text"]);
     const explain = async () => textOf((await tool("drawio_explain", { input: diagram })).content[0]);
     const original = await explain();
-    expect(original).toContain("Order UI —POST \\/orders→ Order route");
+    expect(original).toContain("Order route —insertOrder\\(itemId\\)→ Order store");
+    expect(original).toContain("Order store —id→ Order route");
     const sequence = sequenceCells(await files.read(diagram));
-    const call = (from: string, to: string) => sequence.relations.findIndex(([sender, , recipient]) => sender === from && recipient === to);
-    const request = call("Order UI", "Order route");
-    const storage = call("Order route", "Order store");
-    const anchor = (style: string) => Number(/\bexitY=([\d.]+)/.exec(style)?.[1]);
-    const row = ({ edges, cells }: typeof sequence, index: number) => {
-      const edge = edges[index];
-      const vertex = cells.find((cell) => cell.getAttribute("id") === edge.getAttribute("source"));
-      const geometry = vertex?.getElementsByTagName("mxGeometry")[0];
-      return Number(geometry?.getAttribute("y")) + Number(geometry?.getAttribute("height")) * anchor(edge.getAttribute("style")!);
-    };
-    expect(row(sequence, request)).toBeLessThan(row(sequence, storage));
-    const styles = sequence.edges.map((edge) => edge.getAttribute("style")!);
-    for (const [edge, other] of [[request, storage], [storage, request]]) {
-      sequence.edges[edge].setAttribute("style", styles[edge].replace(/\b(exitY|entryY)=[\d.]+/g, `$1=${anchor(styles[other])}`));
-    }
-    await files.write(diagram, new XMLSerializer().serializeToString(sequence.doc));
+    const relation = (from: string, to: string) => sequence.relations.findIndex(([sender, , recipient]) => sender === from && recipient === to);
+    // postOrder calls insertOrder, whose returned id becomes orderId. This
+    // chronology is evidenced independently of HTTP dispatch to postOrder.
+    const call = relation("Order route", "Order store");
+    const reply = relation("Order store", "Order route");
+    expect(messageRow(sequence, call)).toBeLessThan(messageRow(sequence, reply));
+    await files.write(diagram, swapMessageRows(sequence, call, reply));
     expect((await tool("drawio_validate", { input: diagram })).details).toMatchObject({ complete: true, errors: [] });
     const swapped = sequenceCells(await files.read(diagram));
     expect(swapped.relations).toEqual(sequence.relations); // same endpoints, labels, and file order
-    expect(row(swapped, request)).toBeGreaterThan(row(swapped, storage));
+    expect(messageRow(swapped, call)).toBeGreaterThan(messageRow(swapped, reply));
     expect(await explain()).toBe(original);
   }));
 
@@ -388,7 +285,7 @@ describe("registered offline source-to-view workflow", () => {
     await seedOrder(dir, "insertOrder", false);
     const { plan } = await deliveredWorkflow(dir, pi, orderQuestion);
     instructions(plan, [
-      ["partial evidence: draw the supported subset", /\b(?:partial\w*|part of|some|only a subset)\b[^.]{0,120}\b(?:eviden\w*|ground\w*|support\w*|known|resolve\w*|available)\b[\s\S]{0,175}\b(?:draw|depict|show|diagram|include|author)\w*\b/i],
+      ["partial evidence: draw only the supported subset", /\b(?:partial\w*|part of|incomplete)\b[^.]{0,160}\b(?:draw|depict|show|include|author)\w*\b[^.]{0,85}\b(?:only|limit\w*)\b[^.]{0,80}\b(?:support\w*|ground\w*|evidenc\w*|known)\b/i],
       ["partial evidence: name the missing or unverified fact", /\b(?:name|state|report|identify|call out|list)\b[^.]{0,110}\b(?:gaps?|omissions?|missing|unknown|unresolved|unsupported|unverified)\b/i],
       ["partial evidence: do not invent the rest", /\b(?:omit|leave out|do not|never|don't)\b[^.]{0,110}\b(?:speculat\w*|invent\w*|guess\w*|unsupported|unproven)\b/i],
     ]);
@@ -399,7 +296,7 @@ describe("registered offline source-to-view workflow", () => {
     await expect(files.read("store.ts")).rejects.toThrow(/store\.ts/); // named gap in this trace
     await files.write(diagram, orderSequence(request));
     await fitAndValidate(tool, dir);
-    expect(sequenceCells(await files.read(diagram)).relations).toEqual([["Order UI", "POST /orders", "Order route"]]);
+    expect(sequenceCells(await files.read(diagram)).relations).toEqual([["Order UI", "POST /orders", "Request target"]]);
     await exportOrder(tool, dir);
   }));
 
