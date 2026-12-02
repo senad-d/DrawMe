@@ -571,6 +571,192 @@ describe("registered preview and storyboard receipts", () => {
   );
 });
 
+describe("registered reader-first /drawme", () => {
+  const webRequest = "a dark web diagram of order fulfillment: show the fulfillment queue sending repeatedly failed messages to its dead-letter queue at maxReceiveCount, readable at 820 px";
+  const prose = (part: string) => part.replace(/`|\*\*/g, "").replace(/\s+/g, " ");
+
+  async function followUp(pi: Registered, request = webRequest) {
+    await pi.command("drawme", request);
+    const message = pi.sendUserMessage.mock.lastCall?.[0];
+    if (typeof message !== "string") throw new Error("Expected a registered /drawme follow-up message");
+    return message;
+  }
+
+  function step(message: string, n: number) {
+    // Exclude the quoted request and packaged references, including coincidental
+    // numbered lists in either. Keep nested review passes with their parent.
+    const [body] = message.split(/^# Packaged references\b/m, 1);
+    const start = new RegExp(`^${n}\\. \\*\\*`, "m").exec(body);
+    if (!start) throw new Error(`Missing /drawme workflow step ${n}`);
+    return prose(body.slice(start.index + start[0].length).split(/^\d+\. \*\*|^Failure handling:/m, 1)[0]);
+  }
+
+  function section(markdown: string, heading: RegExp) {
+    const match = heading.exec(markdown);
+    if (!match) throw new Error(`Missing served section: ${heading}`);
+    const level = match[0].match(/^#+/)![0].length;
+    const nextHeading = match[0].startsWith("## Reference:") ? /^## Reference:/m : new RegExp(`^#{1,${level}} `, "m");
+    return markdown.slice(match.index + match[0].length).split(nextHeading, 1)[0];
+  }
+
+  it("plans a question, trace and width, and makes both text alternatives conditional on web publication", async () => {
+    const pi = await register();
+    const message = await followUp(pi);
+    expect(message).toContain(webRequest);
+    const plan = step(message, 2);
+    expect.soft(plan, "Plan frames who will read what").toMatch(/\b(?:reader|audience|viewer)\b/i);
+    expect.soft(plan, "Plan names a reader question").toMatch(/\bquestion\b/i);
+    expect.soft(plan, "Plan chooses a relationship to trace").toMatch(/\btrace\b|\bfollow\b[^.]{0,60}\b(?:relationship|connection|arrow|path)\b/i);
+    expect.soft(plan).toMatch(/\b(?:facts|relationships|notation)\b/i);
+    expect.soft(plan, "Plan sets publication width from the request/use, not the quoted 820 px").toMatch(/\b(?:viewing|display|delivery|reading|publication|intended|target)\b[^.]{0,70}\bwidth\b|\bwidth\b[^.]{0,70}\b(?:request|use|display)\b/i);
+    const unspecified = step(await followUp(pi, "Show how orders reach fulfillment"), 2);
+    expect.soft(unspecified, "assume a viewing width when absent instead of using a fixed fixture width").toMatch(/\bassum(?:e|ed|ption)\b/i);
+    expect.soft(unspecified).not.toMatch(/\b820\b/);
+
+    const final = step(message, 9);
+    const web = /\b(?:for|if|when)\b[^.!?]{0,60}\bweb\b[^.!?]*(?:[.!?]\s+[^.!?]*)?/i.exec(final)?.[0] ?? "";
+    expect.soft(web, "web final response includes short identification").toMatch(/(?:short|brief|concise|one[- ]line)[^.]{0,55}(?:identif|description|alt[- ]?text)/i);
+    expect.soft(web, "web final response includes a separate text account of essential directed relationships").toMatch(/(?:(?:text(?:ual)?|plain[- ]language) (?:account|summary|description|equivalent|explanation)|(?:account|summary|description|explanation) in (?:plain )?text)[^.]{0,110}(?:essential|key|main)[^.]{0,45}(?:relationships?|relations?|connections?)/i);
+    expect.soft(web, "include relationship direction, not just component names").toMatch(/\b(?:directed|direction|source and (?:target|destination)|who[^.]{0,40}whom|from[^.]{0,40}to)\b/i);
+    expect.soft(final).not.toMatch(/\b(?:always|by default)\b[^.]{0,80}\b(?:sidecar|HTML)\b/i);
+  });
+
+  it("traces the reader's connection in the attached image and repairs meaning before paths before legibility", async () => {
+    const pi = await register();
+    const message = await followUp(pi);
+    const review = step(message, 5);
+    const imageBranch = review.split(/Image NOT attached/i, 1)[0];
+    const connections = /Pass 3\b.*?(?=Pass 4\b)/i.exec(imageBranch)?.[0] ?? "";
+    const holistic = /Pass 4\b.*/i.exec(imageBranch)?.[0] ?? "";
+    expect.soft(connections, "trace the planned reader task, not just every generic edge").toMatch(/(?:reader|named|planned|chosen|expected|specific)[^.]{0,75}\b(?:trace|connection|relationship|path|edge|arrow)\b|\b(?:trace|edge|connection|relationship|path|arrow)\b[^.]{0,75}(?:named|chosen|for the reader)/i);
+    expect.soft(connections).toMatch(/\b(?:source|origin|start)\b/i);
+    expect.soft(connections).toMatch(/\b(?:destination|target|recipient|endpoint)\b/i);
+    expect.soft(connections).toMatch(/\b(?:action|condition|trigger)\b/i);
+    const trace = `${connections} ${holistic}`;
+    expect.soft(trace, "use the actual image to answer the reader task").toMatch(/\b(?:trace|read|answer|follow|identify)\b[^.!?]{0,130}\b(?:from|in|on|using) (?:the |this |an? |its )?(?:attached |fresh |actual )?(?:render(?:ed image)?|preview|image)\b/i);
+    expect.soft(trace).toMatch(/\b(?:width|(?:intended|actual|target|delivery|display|reading|publication) size)\b/i);
+    expect.soft(holistic, "re-read the answer then compare it against the requested facts").toMatch(/\b(?:answer|trace|reader(?:'s|’s)? (?:question|task))\b.{0,210}\b(?:compare|check|confirm|verify)\b[^.]{0,90}\b(?:facts|request(?:ed)?|correctness)\b/i);
+    const content = String.raw`\b(?:content|meaning|semantics|facts)\b`;
+    const route = String.raw`\b(?:paths?|rout(?:es?|ing)|connectors?|trace)\b`;
+    const legibility = String.raw`\b(?:legibility|typography|reading[- ]size|readability|labels? and roles?)\b`;
+    const priority = new RegExp([
+      `${content}.{0,170}?(?:→|then|before|next|second).{0,85}?${route}.{0,170}?(?:→|then|before|next|finally|third|last).{0,80}?${legibility}`,
+      `(?:in (?:this )?order|priority).{0,80}?${content}.{0,170}?${route}.{0,170}?${legibility}`,
+    ].join("|"), "i");
+    expect.soft(`${imageBranch} ${step(message, 6)}`, "repair priority is content → route → legibility").toMatch(priority);
+    expect.soft(`${imageBranch} ${step(message, 6)} ${step(message, 9)}`, "do not claim a width that was not actually inspected").toMatch(/(?:width|size)[^.]{0,150}(?:unverified|not (?:checked|inspected|seen|reviewed)|say so)|(?:unverified|not (?:checked|inspected|seen|reviewed))[^.]{0,100}(?:width|size)/i);
+  });
+
+  it("distinguishes an attached review from structural read-back and treats an unchecked route as unknown", async () => {
+    const pi = await register();
+    const message = await followUp(pi);
+    const input = "orders.drawio", file = join(session, input);
+    await copyFile(orders, file);
+    const source = xml(await readFile(file, "utf8"));
+    const edge = Array.from(source.getElementsByTagName("mxCell")).find((cell) => cell.getAttribute("id") === "e-deadletter");
+    const points = edge?.getElementsByTagName("Array")[0];
+    if (!points?.parentNode) throw new Error("The orders seed needs an explicitly routed dead-letter edge");
+    // This local-only box is on the direct line between the terminals, but
+    // outside the authored elbow. Both variants have the same box and graph.
+    const obstacle = xml('<mxCell id="route-obstacle" value="Unrelated" vertex="1" parent="1"><mxGeometry x="1018" y="662" width="34" height="20" as="geometry"/></mxCell>').documentElement!;
+    source.getElementsByTagName("root")[0].appendChild(source.importNode(obstacle, true));
+    const save = () => writeFile(file, new XMLSerializer().serializeToString(source));
+    await save();
+    const uncheckedRoute = expect.stringMatching(/auto-routed.*cannot be route-checked.*e-deadletter/i);
+    const predictedThrough = expect.stringMatching(/e-deadletter.*route-obstacle.*predicted/i);
+    const authored = await pi.call("drawio_validate", { input });
+    expect(authored.details).toMatchObject({ complete: true, errors: [] });
+    expect(authored.details).not.toMatchObject({ warnings: expect.arrayContaining([uncheckedRoute]) });
+    points.parentNode.removeChild(points);
+    await save();
+    const report = await pi.call("drawio_validate", { input });
+    assertTextOnly(report);
+    expect(report.details).toMatchObject({
+      complete: true, errors: [],
+      warnings: expect.arrayContaining([uncheckedRoute]),
+      observations: expect.arrayContaining([predictedThrough]),
+      score: { total: expect.any(Number), through: expect.any(Number), crossings: expect.any(Number), overlaps: expect.any(Number), anchors: expect.any(Number) },
+    });
+    expect(report.details).not.toMatchObject({ warnings: expect.arrayContaining([predictedThrough]) });
+    expect(text(report)).toMatch(/[1-9]\d* unresolved warning\(s\)/i);
+
+    const options = { input, mode: "preview", width: 820 };
+    // The test renderer supplies a PNG so we can test the attachment gate, not
+    // whether someone could actually read a label from the mock pixels.
+    raster = png(820, 4, 240);
+    const attached = await pi.call("drawio_export", options, "vision");
+    assertImage(attached, raster);
+    expect(text(attached)).toMatch(/image attached/i);
+    for (const model of ["text", "unknown"] as const) {
+      const unattached = await pi.call("drawio_export", options, model);
+      assertTextOnly(unattached);
+      expect(text(unattached)).toMatch(/not attached/i);
+      const readBack = await pi.call("drawio_explain", { input }, model);
+      assertTextOnly(readBack);
+      expect(text(readBack)).toMatch(/fulfillment queue[^\n]*maxReceiveCount[^\n]*dead\\?-letter queue/i);
+    }
+
+    const review = step(message, 5);
+    const fallback = review.split(/Image NOT attached\b/i)[1] ?? "";
+    expect.soft(fallback).toMatch(/\bdrawio_validate\b/);
+    expect.soft(fallback).toMatch(/\bdrawio_explain\b/);
+    expect.soft(fallback).toMatch(/\bunknown\b/i);
+    expect.soft(fallback).toMatch(/(?:render(?:ed)? (?:inspection|review)|visual (?:inspection|review))[^.]{0,100}(?:unverified|skipped|not (?:performed|verified|inspected))/i);
+    const fixes = `${review} ${step(message, 6)}`;
+    expect.soft(fixes, "unchecked does not mean detected crossing").toMatch(/unchecked[^.]{0,150}(?:not (?:proof|that|a measured|a detected)|unknown|cannot (?:inspect|check|verify))/i);
+    expect.soft(fixes, "a predicted obstruction requires visual verification").toMatch(/predicted[^.]{0,150}(?:not (?:proof|measured|verified)|hint|verify|confirm)/i);
+    expect.soft(fixes, "C2 comparisons require complete validation of the same graph").toMatch(/\bcomplete(?:ly|ness)?\b[^.!?]{0,180}\b(?:same|identical) graph\b|\b(?:same|identical) graph\b[^.!?]{0,180}\bcomplete(?:ly|ness)?\b/i);
+    expect.soft(fixes, "hold other factors fixed in geometry comparisons").toMatch(/\b(?:fixed|unchanged|constant|identical|only)\b[^.]{0,100}\b(?:settings|content|theme|scale|width|geometry|placement|routing)\b|\b(?:settings|content|theme|scale|width|geometry|placement|routing|other factors|variables)\b[^.]{0,100}\b(?:fixed|unchanged|constant|identical|only)\b/i);
+    expect.soft(fixes, "a structural score alone is not a visual verdict").toMatch(/\bscore\b[^.]{0,140}(?:not (?:proof|enough|a substitute|show|tell)|alone|secondary|never)|\b(?:never|do not)\b[^.]{0,110}\bscore\b/i);
+    expect.soft(`${step(message, 3)} ${fixes}`, "do not relayout Mermaid conversion").toMatch(/\b(?:never|do not|don’t|don't|no|skip)\b[^.]{0,100}\b(?:drawio_layout|layout|relayout|re-layout|reorder)\b[^.]{0,100}\bMermaid\b|\bMermaid\b[^.]{0,100}\b(?:never|do not|don’t|don't|no|skip)\b[^.]{0,100}\b(?:drawio_layout|layout|relayout|re-layout|reorder)\b/i);
+  });
+
+  it("serves notation and routing choices under the matching type and XML sections", async () => {
+    const message = await followUp(await register());
+    const types = section(message, /^## Reference: diagram types\b.*$/mi);
+    const er = prose(section(types, /^## ERD\b.*$/m));
+    const sequence = prose(section(types, /^## Sequence Diagram\b.*$/m));
+    const c4 = prose(section(types, /^## C4 Model\b.*$/m));
+    expect.soft(er).toMatch(/\b(?:PK|primary keys?)\b.*\b(?:FK|foreign keys?)\b/i);
+    expect.soft(er).toMatch(/\b(?:cardinality|crow.s[- ]foot)\b/i);
+    expect.soft(er).toMatch(/\brow[- ]level\b/i);
+    expect.soft(sequence).toMatch(/\blifelines?\b/i);
+    expect.soft(sequence).toMatch(/\b(?:order|time)\b[^.]{0,65}top(?:[- ]to[- ]|\s*→\s*)bottom|top(?:[- ]to[- ]|\s*→\s*)bottom[^.]{0,65}\b(?:order|time)\b/i);
+    expect.soft(sequence, "trace a message from sender to recipient").toMatch(/\b(?:sender|source)\b[^.]{0,100}\b(?:recipient|receiver|destination|target)\b/i);
+    expect.soft(c4, "select the C4 level for the reader, rather than showing all levels").toMatch(/\b(?:reader|audience|question)\b[^.]{0,100}\b(?:view|level)\b|\b(?:view|level)\b[^.]{0,100}\b(?:reader|audience|question)\b/i);
+
+    const authoring = section(message, /^## Reference: XML authoring\b.*$/mi);
+    const repairs = prose(section(authoring, /^### Fix recipes\b.*$/m));
+    const layout = prose(section(authoring, /^### Layout tips\b.*$/m));
+    const routing = `${repairs} ${layout}`;
+    expect.soft(routing, "separate parallel paths locally before moving good endpoints").toMatch(/(?:parallel|waypoints?)[^.]{0,160}(?:before mov|keep|without mov|unchanged)|(?:good|correct|keep|without mov)[^.]{0,160}(?:parallel|waypoints?)/i);
+    expect.soft(`${repairs} ${layout}`, "reserve layered reordering for interleaved branches").toMatch(/\binterleav\w*\b[^.]{0,140}\blayer(?:ed|s)?\b|\blayer(?:ed|s)?\b[^.]{0,140}\binterleav\w*\b/i);
+  });
+
+  it("serves separate reading-size contrast thresholds and secondary cues without promising conformance", async () => {
+    const message = await followUp(await register());
+    const styles = section(message, /^## Reference: style presets\b.*$/mi);
+    const theme = prose(section(styles, /^## Applying a theme\b.*$/m));
+    expect.soft(theme).toMatch(/\b(?:actual|adjacent)\b[^.]{0,70}\b(?:fills?|backgrounds?|surfaces?|colou?rs?)\b/i);
+    expect.soft(theme).toMatch(/\b(?:muted|secondary)\b[^.]{0,100}\b(?:text|labels?|details?)\b/i);
+    function threshold(topic: string, ratio: string) {
+      // Associate each ratio with its own subject, not a nearby different rule.
+      const value = String.raw`\b${ratio.replace(".", "\\.")}\s*:\s*1\b`;
+      return new RegExp([
+        String.raw`\b${topic}\b(?:\s*\([^)]*\))?(?:(?!\band\b|\bfor\b)[^\d.;]){0,80}${value}`,
+        String.raw`${value}\s*(?:for\s+|\(\s*|[—–:-]\s*)?${topic}\b`,
+      ].join("|"), "i");
+    }
+    expect.soft(theme, "ordinary text: 4.5:1").toMatch(threshold("(?:ordinary|normal|regular|body) text", "4.5"));
+    expect.soft(theme, "qualifying large text: 3:1").toMatch(threshold("(?:qualifying )?large (?:text|type)", "3"));
+    expect.soft(theme).toMatch(/\b18\s*(?:pt|points?)\b/i);
+    expect.soft(theme).toMatch(/\b14\s*(?:pt|points?)\b[^.]{0,35}\bbold\b|\bbold\b[^.]{0,35}\b14\s*(?:pt|points?)\b/i);
+    expect.soft(theme, "essential graphics against adjacent colors: 3:1").toMatch(threshold("(?:essential|meaningful) (?:graphical objects?|graphics?|non-text (?:objects?|graphics?)|arrows?|strokes?|connectors?)", "3"));
+    expect.soft(theme, "role cues are not conveyed by hue alone").toMatch(/(?:non[- ](?:colo[u]?r|hue)|(?:colo[u]?r|hue) alone|not (?:just|only|rely on) colou?r)[^.]{0,150}\b(?:labels?|names?|shapes?|patterns?|dash(?:es|ed)?)\b|\b(?:labels?|names?|shapes?|patterns?|dash(?:es|ed)?)\b[^.]{0,150}(?:non[- ](?:colou?r|hue)|(?:colou?r|hue) alone|not (?:just|only|rely on) colou?r)/i);
+    expect.soft(theme, "design guidance, not file conformance").toMatch(/(?:not|rather than|no)\b[^.]{0,130}\b(?:conformance|compliance|certif|guarantee)\w*/i);
+  });
+});
+
 describe("registered schemas, commands and diagnostics", () => {
   it("enforces public width/page and shape-limit schemas without exposing height", async () => {
     const { tools } = await register();
