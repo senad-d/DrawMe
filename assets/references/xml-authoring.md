@@ -41,12 +41,12 @@ Background for manual sizing (what the fit computes): visible top-level vertex/c
 
 ### Typography, padding, and labels
 
-- Default to **14px for body/node labels** and **12px for connector labels** — set `fontSize=14;` on nodes and `fontSize=12;` on connectors instead of relying on draw.io's smaller default. Headings and title/hub nodes usually need 16–18px. Compact border ports and notation-mandated annotations may use 9–10px when their short labels remain legible; record the exception during review.
+- Follow the [theme's type hierarchy](style-presets.md#applying-a-theme): one family, 28px title, 16px optional subtitle, **14px for body/node labels** and **12px for connectors and detail**. Compact border ports and notation-mandated annotations may use 9–10px when their short labels remain legible; record the exception during review.
 - Add `whiteSpace=wrap;html=1;` to labeled nodes. Use about 10–16px visual padding (`spacing=10;` or directional spacing) between text and shape borders.
 - Size a node for the rendered lines, not only character count. A conservative height is `line count × (fontSize × 1.25) + top/bottom padding`; allow additional room for container title bands and icon shapes.
 - Estimate width from the longest line (`characters × fontSize × 0.6 + left/right padding`), then verify by preview. Keep boxes visually snug: for a short label, prefer the estimated width plus about 24px total padding over a large reused default. Preserve intentional uniform sizing among peer nodes when it improves alignment. Insert deliberate `&#xa;` breaks for long labels rather than forcing a very wide node.
 - Prefer two or three concise lines. If a label remains long, enlarge the node, shorten the wording without changing meaning, or split details into a note/legend. Never reduce important body text merely to fit existing geometry.
-- A 2000px full-diagram preview scales the entire page. If labels become unreadable at that width, simplify the layout, tighten the canvas, split the diagram into pages, or use a focused review export; never accept an unreadable full view as passing typography.
+- The editable canvas is fixed; a narrow viewer scales it rather than reflowing it. At a full-page overview, keep the subject, major groups, and direction discernible. Check full-size or zoomed content for uncut text and clear links. If labels are unreadable at normal review size, simplify the layout, shorten subordinate labels, tighten the canvas, or split into focused pages; never accept an unreadable full view as passing typography.
 
 ### Fix recipes: visual defect → source edit
 
@@ -54,10 +54,10 @@ When the preview critique narrows a finding down to specific cells, apply the ma
 
 | Visual defect (seen in the preview) | Fix |
 |-------------------------------------|-----|
-| Two shapes (or their labels) touch or overlap | Move the shapes apart per the spacing table, then `drawio_fit_canvas` — never shrink content |
+| Two shapes (or their labels) touch or overlap | Increase the affected gap within the view's placement rules, then `drawio_fit_canvas` — never shrink content |
 | Label text touches or crosses its own shape border | Enlarge the node per the sizing formulas above, add `spacing=10;`, or insert `&#xa;` breaks |
 | Label text clipped / cut off mid-word | Same as above — the node is too small for the rendered lines |
-| Edge label struck through by its own line, or hugging it | Lift the label off the line with an offset in the edge's label geometry (example below) and add `labelBackgroundColor=#ffffff;` |
+| Edge label struck through by its own line, or hugging it | Lift the label off the line with an offset in the edge's label geometry (example below) and match `labelBackgroundColor` to the background behind it |
 | Edge label overlaps another edge, label, or shape | Slide it along the edge (geometry `x` between `-1` and `1`) toward a clear stretch, plus the offset/background above |
 | Any text with a line running underneath it | Reroute the edge around the text with waypoints, or move the label — text over lines is never acceptable |
 | Arrowhead buried in a bend or hidden by a shape | Keep the final segment before the target ≥20px: move the last waypoint or increase spacing |
@@ -65,7 +65,7 @@ When the preview critique narrows a finding down to specific cells, apply the ma
 | Two edges stacked on the same path | Spread their entry/exit points (see the distribution table below) |
 | Edge detours or makes needless 90° bends | Re-pin its exit/entry to the side facing the peer (see the facing table below); add waypoints only if a shape still blocks the corridor |
 | Box has excessive empty side margins | Tighten it using the label-width estimate while preserving deliberate uniform sizing among peer nodes, then `drawio_fit_canvas` |
-| Icon shape's label overlaps the icon artwork | Move the label outside: `verticalLabelPosition=bottom;verticalAlign=top;labelBackgroundColor=#ffffff;` |
+| Icon shape's label overlaps the icon artwork | Move the label outside: `verticalLabelPosition=bottom;verticalAlign=top;` with a label backing that matches the actual background |
 | Content touching a page edge, uneven margins, or big empty areas | Re-space the elements if needed, then run `drawio_fit_canvas` |
 
 **Positioning an edge label** — the edge's own label is placed by its geometry: `x` runs along the edge from `-1` (source) through `0` (center) to `1` (target), and an `<mxPoint as="offset">` shifts it in page pixels (negative `y` = up):
@@ -115,7 +115,7 @@ The examples use Light theme colors; swap in the active theme's colors.
 
 ### Containers and groups
 
-For architecture diagrams with nested elements, use draw.io's parent-child containment — do **not** just place shapes on top of larger shapes.
+For nested elements (such as components within a responsibility boundary or workloads within an environment), use draw.io's parent-child containment — do **not** just place shapes on top of larger shapes. Reserve a title band above children (`startSize` for horizontal swimlanes) and leave an even inset on open sides. For example, start with a 30px title band and 20px child inset; grow the band for wrapped titles and keep routes clear of the text.
 
 | Type | Style | When to use |
 |------|-------|-------------|
@@ -146,7 +146,7 @@ For architecture diagrams with nested elements, use draw.io's parent-child conta
 **CRITICAL:** Every edge `mxCell` must contain a `<mxGeometry relative="1" as="geometry" />` child element. Self-closing edge cells (`<mxCell ... edge="1" ... />`) are **invalid** and will not render. Always use the expanded form.
 
 ```xml
-<!-- Directed arrow — always include rounded, orthogonalLoop, jettySize for clean routing -->
+<!-- Generic orthogonal arrow — use the selected notation for specialized edges -->
 <mxCell id="10" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;" edge="1" parent="1" source="2" target="3">
   <mxGeometry relative="1" as="geometry" />
 </mxCell>
@@ -168,8 +168,8 @@ For architecture diagrams with nested elements, use draw.io's parent-child conta
 
 **Edge style rules:**
 - **Animated connectors:** add `flowAnimation=1;` to an edge style to show moving dashes from source to target. Optional controls are `flowAnimationDuration=500;` (positive milliseconds; larger is slower), `flowAnimationTimingFunction=linear;` (`linear`, `ease`, `ease-in`, `ease-out`, or `ease-in-out`), and `flowAnimationDirection=normal;` (`normal`, `reverse`, `alternate`, or `alternate-reverse`). Example: `style="edgeStyle=orthogonalEdgeStyle;flowAnimation=1;flowAnimationDuration=1200;flowAnimationDirection=normal;rounded=1;..."`. A verified animated SVG preserves this motion; PNG/PDF/JPG remain static.
-- **Always** include `rounded=1;orthogonalLoop=1;jettySize=auto` — these enable smart routing that avoids overlaps
-- Pin `exitX/exitY/entryX/entryY` on every edge when a node has 2+ connections. Pick the side facing each peer and spread that side's edges over evenly spaced slots so they do not stack or cross at the boundary.
+- For general orthogonal edges, start with `rounded=1;orthogonalLoop=1;jettySize=auto`. Do not replace a view's straight message arrows, row-level associations, or other notation with generic routing.
+- Pin `exitX/exitY/entryX/entryY` on the facing sides when multiple connections need separation. Space ordinary edges over clear slots; preserve specific message heights, field-row anchors, and decision exits where they carry meaning.
 - Add `<Array as="points">` waypoints when an edge must detour around an intermediate shape
 - **Leave room for arrowheads:** the final straight segment between the last bend and the target shape must be ≥20px long. If too short, the arrowhead overlaps the bend and looks broken. Fix by increasing node spacing or adding explicit waypoints
 - **Obstacle-avoiding routing (draw.io ≥ 30):** the desktop editor can recompute connectors around shapes without moving nodes. This is an interactive editor feature, not a `drawio_layout` preset. If a dense diagram still has crossings after preview, offer to open the `.drawio` in draw.io desktop for manual routing.
@@ -254,7 +254,7 @@ Rules:
 
 ### Distributing connections on a shape
 
-When multiple edges connect to the same shape, assign different entry/exit points to prevent stacking:
+For ordinary box-to-box edges, assign different entry/exit points to prevent stacking. Keep the notation's own anchors for lifelines, field rows, and other specialized endpoints.
 
 | Position | exitX/entryX | exitY/entryY | Use when |
 |----------|-------------|-------------|----------|
@@ -282,7 +282,7 @@ Before spreading multiple edges on one side, pick the side that faces the peer. 
 
 ### Color palette (fillColor / strokeColor)
 
-*Classic draw.io palette. Use it only when the user explicitly asks for the classic draw.io colors; otherwise use the active theme from `references/style-presets.md` (Light unless the user asks for Dark or Multi-color).*
+*Classic draw.io palette. Use it only when the user explicitly asks for the classic draw.io colors; otherwise use the active [theme](style-presets.md) (Light unless the user asks for Dark or Multi-color).*
 
 | Color name | fillColor | strokeColor | Use for |
 |-----------|-----------|-------------|---------|
@@ -296,7 +296,7 @@ Before spreading multiple edges on one side, pick the side that faces the peer. 
 
 ### Legend (auto-generate from the palette)
 
-When a Multi-color (or explicitly requested classic) diagram uses 3+ semantic colors, add a legend so the color coding is self-explanatory. Generate it mechanically from the roles actually present — never invent legend entries that aren't in the diagram:
+Include a legend for Multi-color role coding, or when another visual convention needs explaining. Use only meanings actually present; do not make a legend the sole cue for boundaries, return messages, or decisions:
 
 ```xml
 <!-- Legend container: place in a corner clear of the diagram (e.g. below-left) -->
@@ -312,11 +312,11 @@ When a Multi-color (or explicitly requested classic) diagram uses 3+ semantic co
 </mxCell>
 ```
 
-Rules: swatch colors come from the active palette (preset or the table above) with the **role name** as the label (Service, Database, Queue, …); height = `30 + 24 × rows`; the legend is a container (`parent="legend"`, relative coordinates); skip it entirely for single-color diagrams.
+For a role legend, swatch colors come from the active palette with the **role name** as the label (Service, Database, Queue, …). In this example, height = `30 + 24 × rows`, and legend children use `parent="legend"` and relative coordinates.
 
 ### Layout tips
 
-**Spacing — scale with complexity:**
+Use the [selected view](diagram-types.md#choose-a-view) to set the composition first. The gaps below are starting points for **independent boxes**, not for sequence message rows, entity fields, or nested children. Give each peer set a repeated gap and align its leading edges or centers. Leave enough height for wrapped labels rather than reducing type.
 
 | Diagram complexity | Nodes | Horizontal gap | Vertical gap |
 |-------------------|-------|----------------|--------------|
@@ -324,21 +324,19 @@ Rules: swatch colors come from the active palette (preset or the table above) wi
 | Medium | 6–10 | 280px | 200px |
 | Complex | >10 | 350px | 250px |
 
-**Routing corridors:** between shape rows/columns, leave an extra ~80px empty corridor where edges can route without crossing shapes. Never place a shape in a gap that edges need to traverse.
+**Routing corridors:** reserve an open route between rows, columns, or group boundaries where edges need to pass. Start with about 80px of additional space where labels or multiple routes need clearance; widen that corridor rather than inflating all the gaps. Keep arrowheads and endpoint markers visible.
 
-**Grid alignment:** snap all `x`, `y`, `width`, `height` values to **multiples of 10** — this ensures shapes align cleanly on draw.io's default grid and makes manual editing easier.
+**Grid alignment:** use the **10px grid** for main boxes and groups. Preserve notation-specific sizes and coordinates where the grid would move a field anchor or break a message row.
 
 **General rules:**
 - Run `drawio_fit_canvas` after every layout change so `pageWidth`/`pageHeight` track the content; it keeps the recommended 40px outer margin (DrawMe warns below the 20px minimum)
 - Plan a grid before assigning x/y coordinates — sketch node positions on paper/mentally first
-- Group related nodes in the same horizontal or vertical band
-- Use `swimlane` cells for logical grouping with visible borders
-- Place heavily-connected "hub" nodes centrally so edges radiate outward instead of crossing
+- Align related peers horizontally or vertically; use visible `swimlane` boundaries only for real groups the view needs to show
+- Place actual hubs centrally if that improves routing without breaking the view's composition
 - To force straight vertical connections, pin entry/exit points explicitly on edges:
   `exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0`
-- Always center-align a child node under its parent (same center x) to avoid diagonal routing
-- **Event bus pattern**: place Kafka/bus nodes in the **center of the service row**, not below — services on either side can reach it with short horizontal arrows (`exitX=1` left side, `exitX=0` right side), eliminating all line crossings
-- Horizontal connections (`exitX=1` or `exitX=0`) never cross vertical nodes in the same row; use them for peer-to-peer and publish connections
+- Center a child under its parent in a tree when that supports straight routing; in a container, align children as peers with clear title and border insets
+- **Event bus pattern:** if the architecture has a bus and the composition permits it, center it on the service row for shorter horizontal connections; inspect the route for crossings
 
 **Avoiding edge-shape overlap:**
 - Before finalizing coordinates, trace each edge path mentally — if it must cross an unrelated shape, either move the shape or add waypoints

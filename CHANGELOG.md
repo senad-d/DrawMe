@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- `/drawme` guides Pi to read relevant implementation sources before drawing and check the result against them. The bundled purpose guide helps choose and review a composition for an architecture overview, request flow, data model, deployment, or user flow. The reply identifies key sources and any gaps instead of filling them with guesses.
+
 ### Fixed
 
 - Explicit raster sizes are now subject to the 6,000,000-pixel budget, including the border. `drawio_export` exposes `width` only; `height` is internal. See the [export reference](docs/reference.md#drawio_export) for format-specific sizing.

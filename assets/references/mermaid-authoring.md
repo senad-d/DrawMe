@@ -1,8 +1,9 @@
 # Mermaid authoring → native .drawio
 
 Use Mermaid when the diagram is a standard type with no custom styling requirements and the CLI
-supports Mermaid conversion (draw.io 30.2.4 or newer). Mermaid keeps the input focused on structure
-while draw.io supplies the initial layout.
+supports Mermaid conversion (draw.io 30.2.4 or newer), and only when conversion can preserve the
+[chosen view](diagram-types.md#choose-a-view). Mermaid keeps the input focused on structure while
+draw.io supplies the initial layout.
 
 Use the workflow's CLI status (or call `drawio_check` if it is not already known), then convert with:
 
@@ -21,7 +22,11 @@ Provide exactly one nonblank source: inline `mermaid` or an `input` `.mmd` file.
 |---|---|---|
 | **Mermaid → `drawio_from_mermaid`** | Flowchart, sequence, class, state, ER, gantt, mind map, timeline, journey, and similar standard diagrams | Concise structure and automatic initial layout |
 | **Uncompressed XML** | Official vendor icons, exact UML/BPMN notation, custom styling, swimlanes, containers, precise routing, or multi-page output | Full control over draw.io cells, styles, geometry, and pages |
-| **XML → `drawio_layout`** | Large or graph-heavy hand-authored diagrams when the CLI supports layout | Repositions nodes and routes edges with an allowlisted ELK preset |
+| **XML → `drawio_layout`** | Large or graph-heavy hand-authored diagrams when the CLI supports layout and the view permits repositioning | Repositions nodes and routes edges with an allowlisted ELK preset |
+
+Use hand placement when conversion or auto-layout would lose sequence message order or lifeline
+columns, entity-row anchors or end markers, workload containment, or decision labels on their
+branches. Do not apply generic ELK layout to a sequence.
 
 If the user requests Mermaid source rather than a `.drawio` deliverable, do not convert it unless they
 also ask for a draw.io file.
@@ -40,8 +45,11 @@ also ask for a draw.io file.
 - Match label language to the user's language.
 - Never apply `drawio_layout` to a Mermaid-converted file; conversion already lays it out.
 
-After conversion, treat the `.drawio` as the source of truth. Fit the finite canvas with
-`drawio_fit_canvas`, validate again, review a preview, then create the requested final exports.
+After conversion, treat the `.drawio` as the source of truth. Apply the active theme's colors and
+typography without changing notation or direction. Check the editable structure against the chosen
+composition; correct it by hand or author directly in XML if conversion lost essential details.
+Fit the finite canvas with `drawio_fit_canvas`, validate again, review a preview when available,
+then create the requested final exports.
 
 ## ELK layout for XML-authored diagrams
 
