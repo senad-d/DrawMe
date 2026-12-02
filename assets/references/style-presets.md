@@ -15,14 +15,26 @@ Never switch themes on your own because a diagram type, a slide, or a README see
 - **Set the page background** on the model, for example `<mxGraphModel background="#FFFFFF" ...>`. Every export, the animated SVG, and the storyboard read it. DrawMe pins exported SVGs to the authored colors, so a viewer in dark mode never inverts a Light diagram or brightens a Dark one.
 - **One primary path.** Draw the main flow with the accent edge style (thicker, accent color) and every secondary connection with the neutral edge style. The reader should see the story before reading a label.
 - **Accent with restraint.** In Light and Dark, the accent marks only the main path, numbered step badges, and the one or two nodes the diagram is about. Everything else is neutral.
-- **Hierarchy through type.** Put a title (28px bold) and a one-line subtitle (16px, muted) top-left as `text` cells. Node labels use a bold name plus a muted detail line: `value="&lt;b&gt;API&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:12px&quot; color=&quot;#64748B&quot;&gt;Process request&lt;/font&gt;"` (use the theme's muted color).
+- **Hierarchy through type.** Put a title that states the diagram type and scope (28px bold) and a one-line subtitle (16px, muted) top-left as `text` cells. Use size and weight to distinguish the title, node names, and details. Node labels use a bold name plus a muted detail line: `value="&lt;b&gt;API&lt;/b&gt;&lt;br&gt;&lt;font style=&quot;font-size:12px&quot; color=&quot;#64748B&quot;&gt;Process request&lt;/font&gt;"` (use the active theme's colors and check the actual fill).
 - **Shape language.** Rounded corners with a fixed radius (`absoluteArcSize=1;arcSize=12;`), 1.5px strokes, no `shadow=1` (draw.io's shadow is heavy and dated), generous inner padding (`spacing=12;`). Keep peer nodes the same size.
 - **Containers recede.** Zones and groups use a near-background tint, a hairline stroke, and a small title at the top-left. They never compete with the nodes they hold.
-- **Numbered steps.** For a sequence, put a 28×28 accent badge with the number beside each step instead of numbering inside the label.
+- **Numbered steps.** For a numbered process, put a 28×28 accent badge beside each step instead of numbering inside the label. In a sequence diagram, preserve the order shown by the lifelines and messages.
 - **Whitespace is part of the design.** Keep the spacing table from the XML authoring reference, align everything to a 10px grid, and run `drawio_fit_canvas`.
-- **Edge labels** use the page background as `labelBackgroundColor` so they sit cleanly on lines.
+- **Edge labels** use the actual surface behind them as `labelBackgroundColor` (the page background on open canvas, the container fill inside a zone). Keep labels clear of other lines and check the label text against that background.
 - **Icons.** Prefer official vendor icons from `drawio_shapesearch` at a consistent size (48×48 inside or beside a node). Never mix icon families in one diagram.
-- **Legend.** Light and Dark need none unless the accent needs explaining. Multi-color lists exactly the roles used.
+- **Roles without hue.** Pair color with a name, shape, or line pattern that respects the diagram's notation. Check whether a reader can still distinguish the roles without hue, for example in grayscale. Light and Dark need no legend unless the accent needs explaining. Multi-color lists exactly the roles used; the legend does not replace cues on the diagram itself.
+
+**Check at the intended viewing width.** Check actual foreground/background pairs, including muted text on node, zone, or label fills and essential secondary strokes and arrowheads against each adjacent fill. Use these WCAG contrast ratios as design checks:
+
+| What must be visible | Minimum contrast |
+|----------------------|------------------|
+| Ordinary text | 4.5:1 |
+| Large text (at least 18 pt regular or 14 pt bold at viewing size) | 3:1 |
+| Graphical objects needed to understand the diagram, such as essential arrows, where applicable | 3:1 against adjacent colors |
+
+A preset color can pass on one surface and fail on another. Adjust the failing text, stroke, or local fill within the requested theme; keep the primary path distinct. Re-export and read the actual image at the intended width, not just a zoomed preview. These checks guide design; they do not establish WCAG conformance for a file.
+
+**For web publishing**, supply a short identification (for example, “Event-driven order fulfillment architecture”) and a companion text account of the essential actors, relationships, directions, and conditions. For example, “The fulfillment queue sends a message to its dead-letter queue when the number of failed receives reaches `maxReceiveCount`.” Provide both as text for the publisher; do not assume Mermaid accessibility metadata survives native conversion or appears in the export.
 
 ## Light (default)
 
