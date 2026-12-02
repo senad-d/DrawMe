@@ -33,7 +33,7 @@ Read this **before hand-writing any `.drawio` XML** (workflow step 3). Skip it w
 
 ### Canvas sizing and content bounds
 
-The page follows from the layout, never the reverse: author elements with generous spacing first, then run `drawio_fit_canvas` to resize `pageWidth`/`pageHeight` to the visible content plus a margin (default 40px) and shift content to the margin origin. Run it again after every move, resize, container change, layout pass, legend addition, or waypoint edit, and treat each run as a source edit to validate.
+The page follows from the layout, never the reverse: size text boxes for their rendered lines and padding, leave room for connectors and their labels, then run `drawio_fit_canvas` to resize `pageWidth`/`pageHeight` to the visible content plus a margin (default 40px) and shift content to the margin origin. Run it again after every move, resize, container change, layout pass, legend addition, or waypoint edit, and treat each run as a source edit to validate.
 
 When elements overlap or cannot fit, do not shrink or cram them to preserve the current page: move them apart with proper spacing and refit the canvas so the page grows around them. The reverse problem — a page much larger than content — creates unreadable full-diagram previews and an excessive-empty-space warning; the same fit run tightens it.
 
@@ -46,29 +46,29 @@ Background for manual sizing (what the fit computes): visible top-level vertex/c
 - Size a node for the rendered lines, not only character count. A conservative height is `line count × (fontSize × 1.25) + top/bottom padding`; allow additional room for container title bands and icon shapes.
 - Estimate width from the longest line (`characters × fontSize × 0.6 + left/right padding`), then verify by preview. Keep boxes visually snug: for a short label, prefer the estimated width plus about 24px total padding over a large reused default. Preserve intentional uniform sizing among peer nodes when it improves alignment. Insert deliberate `&#xa;` breaks for long labels rather than forcing a very wide node.
 - Prefer two or three concise lines. If a label remains long, enlarge the node, shorten the wording without changing meaning, or split details into a note/legend. Never reduce important body text merely to fit existing geometry.
-- A 2000px full-diagram preview scales the entire page. If labels become unreadable at that width, simplify the layout, tighten the canvas, split the diagram into pages, or use a focused review export; never accept an unreadable full view as passing typography.
+- Read the full view at the intended delivery width. A larger preview or zoom can locate a problem but cannot prove the label reads at that width. If it does not, grow the text box where needed, simplify the layout, tighten excess canvas, or split the view into pages. If the intended width was not inspected, report it as unverified. For contrast and role cues, see [Applying a theme](style-presets.md#applying-a-theme).
 
 ### Fix recipes: visual defect → source edit
 
-When the preview critique narrows a finding down to specific cells, apply the matching recipe — then validate, re-export, and confirm the defect is gone in the new image:
+Trace the connection from its source to the arrowhead and read its action or condition. Identify the specific cells and the point where the reader loses the path. When the endpoints are already in good places, separate parallel paths, adjust waypoints, or move the label before moving the nodes. Keep unaffected elements still. Apply the smallest matching fix, then validate, re-export, and check the same trace at the intended width:
 
 | Visual defect (seen in the preview) | Fix |
 |-------------------------------------|-----|
 | Two shapes (or their labels) touch or overlap | Move the shapes apart per the spacing table, then `drawio_fit_canvas` — never shrink content |
 | Label text touches or crosses its own shape border | Enlarge the node per the sizing formulas above, add `spacing=10;`, or insert `&#xa;` breaks |
 | Label text clipped / cut off mid-word | Same as above — the node is too small for the rendered lines |
-| Edge label struck through by its own line, or hugging it | Lift the label off the line with an offset in the edge's label geometry (example below) and add `labelBackgroundColor=#ffffff;` |
+| Edge label struck through by its own line, or hugging it | Lift the label off the line with an offset in the edge's label geometry (example below); use a `labelBackgroundColor` matching the actual themed surface behind it |
 | Edge label overlaps another edge, label, or shape | Slide it along the edge (geometry `x` between `-1` and `1`) toward a clear stretch, plus the offset/background above |
 | Any text with a line running underneath it | Reroute the edge around the text with waypoints, or move the label — text over lines is never acceptable |
 | Arrowhead buried in a bend or hidden by a shape | Keep the final segment before the target ≥20px: move the last waypoint or increase spacing |
-| Edge passes through a shape it does not connect | Add waypoints around it, or move the shape out of the routing corridor |
-| Two edges stacked on the same path | Spread their entry/exit points (see the distribution table below) |
+| Edge passes through a shape it does not connect | Add waypoints around it: a traceable bend is better than a straight line through an unrelated box. Move the shape only if there is no clear corridor |
+| Two edges stacked on the same path | Spread their entry/exit points along the facing sides (see the distribution table below); give each path its own waypoints if spreading the anchors alone does not separate them |
 | Edge detours or makes needless 90° bends | Re-pin its exit/entry to the side facing the peer (see the facing table below); add waypoints only if a shape still blocks the corridor |
 | Box has excessive empty side margins | Tighten it using the label-width estimate while preserving deliberate uniform sizing among peer nodes, then `drawio_fit_canvas` |
-| Icon shape's label overlaps the icon artwork | Move the label outside: `verticalLabelPosition=bottom;verticalAlign=top;labelBackgroundColor=#ffffff;` |
+| Icon shape's label overlaps the icon artwork | Move the label outside: `verticalLabelPosition=bottom;verticalAlign=top;` and match any label background to the actual themed surface |
 | Content touching a page edge, uneven margins, or big empty areas | Re-space the elements if needed, then run `drawio_fit_canvas` |
 
-**Positioning an edge label** — the edge's own label is placed by its geometry: `x` runs along the edge from `-1` (source) through `0` (center) to `1` (target), and an `<mxPoint as="offset">` shifts it in page pixels (negative `y` = up):
+**Positioning an edge label** — the edge's own label is placed by its geometry: `x` runs along the edge from `-1` (source) through `0` (center) to `1` (target), and an `<mxPoint as="offset">` shifts it in page pixels (negative `y` = up). This example uses a white Light surface; substitute the actual surface color:
 
 ```xml
 <mxCell id="e2" value="HTTP/REST" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="2" target="3">
@@ -168,11 +168,11 @@ For architecture diagrams with nested elements, use draw.io's parent-child conta
 
 **Edge style rules:**
 - **Animated connectors:** add `flowAnimation=1;` to an edge style to show moving dashes from source to target. Optional controls are `flowAnimationDuration=500;` (positive milliseconds; larger is slower), `flowAnimationTimingFunction=linear;` (`linear`, `ease`, `ease-in`, `ease-out`, or `ease-in-out`), and `flowAnimationDirection=normal;` (`normal`, `reverse`, `alternate`, or `alternate-reverse`). Example: `style="edgeStyle=orthogonalEdgeStyle;flowAnimation=1;flowAnimationDuration=1200;flowAnimationDirection=normal;rounded=1;..."`. A verified animated SVG preserves this motion; PNG/PDF/JPG remain static.
-- **Always** include `rounded=1;orthogonalLoop=1;jettySize=auto` — these enable smart routing that avoids overlaps
+- For ordinary orthogonal edges, include `rounded=1;orthogonalLoop=1;jettySize=auto`. These settings do not guarantee an unobstructed route; trace the rendered edge.
 - Pin `exitX/exitY/entryX/entryY` on every edge when a node has 2+ connections. Pick the side facing each peer and spread that side's edges over evenly spaced slots so they do not stack or cross at the boundary.
 - Add `<Array as="points">` waypoints when an edge must detour around an intermediate shape
 - **Leave room for arrowheads:** the final straight segment between the last bend and the target shape must be ≥20px long. If too short, the arrowhead overlaps the bend and looks broken. Fix by increasing node spacing or adding explicit waypoints
-- **Obstacle-avoiding routing (draw.io ≥ 30):** the desktop editor can recompute connectors around shapes without moving nodes. This is an interactive editor feature, not a `drawio_layout` preset. If a dense diagram still has crossings after preview, offer to open the `.drawio` in draw.io desktop for manual routing.
+- **Manual routing:** if crossings persist after preview and local repairs, offer to open the `.drawio` in draw.io Desktop. Editor routing features are not `drawio_layout` presets; see the native comparison limits under [Layout tips](#layout-tips).
 
 ### Motion with `drawio_animate`
 
@@ -324,7 +324,7 @@ Rules: swatch colors come from the active palette (preset or the table above) wi
 | Medium | 6–10 | 280px | 200px |
 | Complex | >10 | 350px | 250px |
 
-**Routing corridors:** between shape rows/columns, leave an extra ~80px empty corridor where edges can route without crossing shapes. Never place a shape in a gap that edges need to traverse.
+**Routing corridors:** align peer responsibility groups along the main reading direction. Between rows or columns, leave an extra ~80px corridor for connectors and their labels, with more room where several paths run in parallel. Never place a shape in a gap that edges need to traverse.
 
 **Grid alignment:** snap all `x`, `y`, `width`, `height` values to **multiples of 10** — this ensures shapes align cleanly on draw.io's default grid and makes manual editing easier.
 
@@ -333,16 +333,16 @@ Rules: swatch colors come from the active palette (preset or the table above) wi
 - Plan a grid before assigning x/y coordinates — sketch node positions on paper/mentally first
 - Group related nodes in the same horizontal or vertical band
 - Use `swimlane` cells for logical grouping with visible borders
-- Place heavily-connected "hub" nodes centrally so edges radiate outward instead of crossing
 - To force straight vertical connections, pin entry/exit points explicitly on edges:
   `exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0`
-- Always center-align a child node under its parent (same center x) to avoid diagonal routing
-- **Event bus pattern**: place Kafka/bus nodes in the **center of the service row**, not below — services on either side can reach it with short horizontal arrows (`exitX=1` left side, `exitX=0` right side), eliminating all line crossings
-- Horizontal connections (`exitX=1` or `exitX=0`) never cross vertical nodes in the same row; use them for peer-to-peer and publish connections
+- Center a child under its parent when that creates a clear path; do not force symmetry at the cost of traceability
+- **Event bus pattern**: try a bus in the **center of the service row** when services on either side can reach it with short horizontal arrows (`exitX=1` for sources to the left, `exitX=0` for sources to the right). Keep enough room to distinguish publish and consume paths, and trace the result.
 
 **Avoiding edge-shape overlap:**
-- Before finalizing coordinates, trace each edge path mentally — if it must cross an unrelated shape, either move the shape or add waypoints
-- For tree/hierarchical layouts: assign nodes to layers (rows), connect only between adjacent layers to minimize crossings
-- For star/hub layouts: place the hub center, satellites around it — edges stay short and radial
-- When an edge must span multiple rows/columns, route it along the outer corridor, not through the middle of the diagram
+- If branches interleave because of node order, compare a layered placement on a copy: order peers within rows or columns so related paths can run together without hiding which arrow goes where. Keep the original connections; route edges spanning several layers around the outside where that keeps them clear.
+- For star/hub layouts, try the hub in the center with satellites around it. Prefer the placement that makes the named trace easier to follow, not the most symmetric one.
+
+**Comparing layouts:** keep the same graph, labels, theme, renderer, fonts, export settings, and viewing width; change one placement or routing choice at a time. Run `drawio_validate` on both copies. Keep errors, warnings, and observations distinct, and record `complete` and the separate counts (`through`, `crossings`, `overlaps`, `anchors`). Compare the weighted `score.total` only across complete validations of the same graph. Resolve any reported limit or read/parse problem first; an incomplete report is not clean. Auto-routes without explicit waypoints are unchecked, and direct-line route predictions are observations to inspect, not detected crossings or proof of a clean route. Judge content changes against the requested facts, not scores from different graphs. Only the rendered export shows whether the reader can follow the path; if it was not inspected, report the result as unverified.
+
+**Native routing trial:** only for a persistent, named routing defect on hand-authored XML after local repair and placement have been considered. On disposable copies, compare one native routing or parallel-edge setting against the current preset, and record the exact Desktop version and platform. Check that the setting actually works there; support for layout or layout-array syntax does not establish support for a particular router. DrawMe's `drawio_layout` accepts only its existing presets, not arbitrary layout JSON. Its merge takes first-page cell geometry only, not styles. Do not copy native styles to rescue a trial. Reopen the merged file and check IDs, labels, containment and grouped endpoints, original style keys, unaffected nodes, other pages, and any stored motion. Inspect an export from that **merged native file**, not intermediate output. Keep the original if the setting is unsupported, the gain disappears after the merge, or there is no visible improvement or native fidelity is lost. For converted Mermaid, keep the placement from conversion: no second `drawio_layout` pass (see [Mermaid quirks](mermaid-authoring.md#mermaid-quirks-that-matter-for-drawio-conversion)).
 

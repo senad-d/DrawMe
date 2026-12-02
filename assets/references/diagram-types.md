@@ -2,7 +2,9 @@
 
 When the user requests a specific diagram type, apply the matching preset below for shapes, styles, and layout conventions. These presets focus on **structural** style keywords, such as ERD's `shape=table;childLayout=tableLayout`. The colors in these tables are notation defaults: replace them with the active theme's colors from the style presets reference (Light unless the user asks for Dark or Multi-color), and keep them only when the user explicitly asks for that notation's standard colors.
 
-Each preset ends with a **Review:** line — the type-specific defects to hunt during the visual review's holistic pass, on top of the generic fit, placement, connection, and typography checks.
+Start with the question the reader needs this view to answer. Title the view with its type and scope (for example, “Container diagram — Order fulfillment”). Group peers by responsibility. Where an arrow's purpose is unclear, label the action in the direction it actually goes (for example, “publishes order events”), not just the protocol. Retain the facts and notation the reader needs to answer the question; omit unrelated detail.
+
+Each preset ends with a **Review:** line — the type-specific defects to hunt during the visual review's holistic pass, on top of the generic fit, placement, connection, and typography checks. Use [Applying a theme](style-presets.md#applying-a-theme) to check legibility and role cues at the intended viewing width.
 
 Read this file when:
 - The user names one of these diagram types (ERD, UML class, sequence, C4, architecture, ML/DL model, flowchart, SysML, BPMN, network topology, cross-functional/swimlane)
@@ -10,17 +12,17 @@ Read this file when:
 
 ## ERD (Entity-Relationship Diagram)
 
-For SQL DDL, derive tables, primary keys, foreign keys, and crow's-foot relations from the schema before authoring. Mermaid ER conversion is suitable for a standard ERD if the CLI reports Mermaid support (draw.io 30.2.4 or newer); use XML with the styles below if conversion is unavailable or exact table styling or placement is required.
+For SQL DDL, derive tables, primary keys, foreign keys, and crow's-foot cardinality and optionality from the schema before authoring. To answer “Which column references which key, and how many records can match?”, keep the PK/FK markings, the terminals on the corresponding rows, and the correct end markers even when omitting unrelated columns. Mermaid ER conversion is suitable for a standard ERD if the CLI reports Mermaid support (draw.io 30.2.4 or newer); use XML with the styles below if conversion is unavailable or exact table styling or placement is required.
 
 | Element | Style | Notes |
 |---------|-------|-------|
 | Table | `shape=table;startSize=30;container=1;collapsible=1;childLayout=tableLayout;fixedRows=1;rowLines=0;fontStyle=1;strokeColor=#6c8ebf;fillColor=#dae8fc;` | Each table is a container |
 | Row (column) | `shape=tableRow;horizontal=0;startSize=0;swimlaneHead=0;swimlaneBody=0;fillColor=none;collapsible=0;dropTarget=0;points=[[0,0.5],[1,0.5]];portConstraint=eastwest;fontSize=12;` | Child of table, `parent=tableId` |
 | PK column | Bold text: `fontStyle=1` on the row | Mark with `PK` prefix or key icon |
-| FK relationship | Dashed edge: `dashed=1;endArrow=ERmandOne;startArrow=ERmandOne;` | Use ER notation arrows |
+| FK relationship | Dashed edge: `dashed=1;endArrow=ERmandOne;startArrow=ERmandOne;` | Example: exactly one at each end. Choose each end marker from the schema. |
 | Layout | TB, tables spaced 300px apart | Group related tables vertically |
 
-**Review:** every column row fully readable inside its table; relationship lines meet tables at row level on the sides, never through the title band; ER end markers visible at both ends and clear of the table border; PK/FK markers present; relationship lines don't cross tables they don't join.
+**Review:** at reading size, every shown column row is readable; trace from the FK row to the referenced key row at the sides, never through the title band; both ER end markers are distinct, clear of the border, and match the schema's cardinality and optionality; PK/FK markers are present; lines don't cross unrelated tables.
 
 ## UML Class Diagram
 
@@ -49,28 +51,32 @@ Prefer Mermaid conversion for a standard sequence diagram only when the CLI repo
 | Activation box | `shape=umlFrame;whiteSpace=wrap;` on the lifeline | Narrow rectangle on lifeline |
 | Layout | LR, lifelines spaced 200px apart | Time flows top to bottom |
 
-**Review:** lifelines parallel, evenly spaced, and long enough for every message; messages horizontal with each label just above its own arrow, touching nothing; message order reads top→bottom as the described flow; activation boxes span exactly the messages they cover; returns dashed and grey.
+**Review:** keep the lifelines and top-to-bottom message order intact when simplifying the view. At reading size, follow each horizontal arrow from sender to recipient and read its message without mistaking it for a neighbor. Keep lifelines parallel, evenly spaced, and long enough for every message; place each label just above its own arrow, touching nothing; activation boxes span exactly the messages they cover; returns retain their dashed style and are readable against the active theme.
 
 ## C4 Model (System Context / Container / Component)
 
-Use the styles below for C4 diagrams. A Mermaid C4 sketch works for a standard single view if the CLI reports Mermaid support (draw.io 30.2.4 or newer); use XML if conversion is unavailable or exact C4 styling, multiple pages, or drill-down links are required:
+Choose the C4 level that answers the reader's question: System Context for people and neighboring systems, Container for the applications and data stores of one system, or Component for responsibilities inside one container. Don't put every level on one page. If more than one view is needed, give each its own scope and page.
+
+A Mermaid C4 sketch works for a standard single view if the CLI reports Mermaid support (draw.io 30.2.4 or newer); use XML if conversion is unavailable or exact C4 styling, multiple pages, or drill-down links are required:
 
 | Element | Style | Notes |
 |---------|-------|-------|
 | Person | `shape=mxgraph.c4.person2;html=1;whiteSpace=wrap;fontColor=#ffffff;fillColor=#083F75;strokeColor=#06315C;` | Dark-blue person shape, 200×180 |
 | Software System | `rounded=1;arcSize=10;html=1;whiteSpace=wrap;fontColor=#ffffff;fillColor=#1061B0;strokeColor=#0D5091;` | 240×120 |
-| External System | same, `fillColor=#8C8496;strokeColor=#736782;` | Grey = outside your control |
+| External System | same, `fillColor=#8C8496;strokeColor=#736782;` | Label as external; grey is the notation's default color |
 | Container | same, `fillColor=#23A2D9;strokeColor=#0E7DAD;` | Mid-blue |
 | Component | same, `fillColor=#63BEF2;strokeColor=#2086C9;` | Light-blue |
 | Database | `shape=cylinder3;size=15;boundedLbl=1;` + Container colors | Cylinder |
-| Relationship | `endArrow=blockThin;endFill=1;html=1;fontSize=11;fontColor=#404040;strokeColor=#828282;labelBackgroundColor=#ffffff;` | Grey thin arrow, label = protocol/action |
+| Relationship | `endArrow=blockThin;endFill=1;html=1;fontSize=11;fontColor=#404040;strokeColor=#828282;` | Label the action, with protocol if useful; set the label background for the actual surface |
 | Label format | `Name` ⏎ `[Type: Tech]` ⏎ `description` | The standard three-line C4 label |
 | Drill-down | wrap the element in `<UserObject link="data:page/id,<pageId>">` | Click jumps to the child page in draw.io / viewer |
-| Layout | TB, one `<diagram>` page per level | Export a single page with `--page-index <n>` (1-based) |
+| Layout | TB, one `<diagram>` page per view | In `drawio_export`, use `pageIndex` (1-based) when supported |
 
-**Review:** every element shows its full three-line label inside the shape; relationship labels readable on their white background and clear of other lines; person shapes unclipped; one consistent color per C4 level; external systems visibly grey.
+**Review:** title and boundaries make the level and scope clear; element labels identify name, type, and purpose; external systems are explicitly identified, not just colored grey; relationship labels say what each source does to or with its target, read clearly on the actual label background, and stay clear of other lines; people are unclipped and colors consistent within the view.
 
 ## Architecture Diagram
+
+Show the tiers and peers that explain the requested path. Name groups for their responsibilities and identify endpoint roles (such as service, queue, or external system) with labels or shapes, not just colors. Label the action and any condition that distinguishes one outgoing branch from another.
 
 | Element | Style | Notes |
 |---------|-------|-------|
@@ -82,7 +88,7 @@ Use the styles below for C4 diagrams. A Mermaid C4 sketch works for a standard s
 | External | `rounded=1;dashed=1;fillColor=#f5f5f5;strokeColor=#666666;` | Dashed border for external systems |
 | Layout | TB or LR by tier count; ≥4 tiers → TB | Hub nodes centered |
 
-**Review:** every child fully inside its tier container with padding on all sides; tier titles not overlapped by children or edges; hub/bus nodes reachable with short direct edges; no edge passes through an unrelated service; colors match the legend.
+**Review:** trace the named path and read its source, target, direction, action, and any branch condition at the intended width. Children sit fully inside their tier with padding; tier titles stay clear of children and edges; hub/bus edges are easy to follow without passing through unrelated services; colors match the legend where used, and roles remain clear without hue.
 
 ## ML / Deep Learning Model Diagram
 
