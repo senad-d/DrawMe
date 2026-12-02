@@ -5,6 +5,7 @@ import { writeFile, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import drawme from "../src/index";
+import { AUTOMATIC_CORRECTION_LIMIT } from "../src/workflow";
 import { makeMockPi, SAMPLE_DIAGRAM, textOf, TINY_PNG, withTempDir } from "./fixtures";
 
 const FAKE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="100px" height="50px" viewBox="0 0 100 50"/>';
@@ -47,6 +48,60 @@ describe("extension registration", () => {
     ]);
     expect([...commands.keys()].sort()).toEqual(["drawme", "drawme-check", "drawme-export"]);
   });
+
+  it("/drawme injects the gated multi-pass, fully autonomous workflow", () => withRegistered(async (dir, { commands, sent }) => {
+    vi.stubEnv("DRAWME_DRAWIO_BINARY", await makePortableCli(dir));
+    await commands.get("drawme")!.handler("a flowchart of login", { cwd: dir });
+    expect(sent).toHaveLength(1);
+    const workflow = sent[0];
+    expect(workflow).toContain("a flowchart of login");
+    const passes = [
+      "Pass 1 — fit and sizing", "Pass 2 — element placement", "Pass 3 — connections", "Pass 4 — typography, semantics, and regression",
+    ];
+    const order = passes.map((pass) => workflow.indexOf(pass));
+    expect(order.every((index) => index >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+
+    for (const instruction of [
+      // Each pass answers its questions explicitly and gates the next one.
+      "does the diagram fit its page, and does the canvas or any element need resizing?",
+      "is every element positioned correctly, and is there a visibly better arrangement?",
+      "anchored to the middle of the element side it faces wherever possible?",
+      "re-pin an exit or entry to the suggested facing side",
+      "Do not start the next pass until every finding of the current one is verified",
+      "every pass must be complete before final export", "structured critique",
+      // The critique narrows problems to cells and verifies fixes visually.
+      "Read every label word for word", "Trace every edge from source to target", "numbered ledger",
+      "what is visibly wrong and where in the image", "**fixed**", "**not fixed**", "**regressed**",
+      "Never mark a finding fixed because the XML changed",
+      // Multi-page files are reviewed and exported page by page.
+      "for a multi-page file, export one preview per page with `pageIndex`",
+      "export each page with `pageIndex` and a distinct `output`",
+      "states whether the preview image is attached", "Image attached", "Image NOT attached",
+      "rendered inspection was skipped",
+      "call `drawio_validate` immediately after authoring and after every later XML edit",
+      // Canvas fitting and motion still use the same staged workflow.
+      "drawio_fit_canvas", "do NOT fix page dimensions up front", "never shrink or squeeze elements",
+      "plan an animated SVG", "persistent connector flow", "portable page sequence",
+      "the PNG preview is intentionally static", "`animated: true`", "`Animation verified`",
+      "static PNG fallback", "`drawio_animate`", "storyboard frame by frame",
+      // The style reference is pre-loaded and review is fully autonomous.
+      "Pick one style preset", "## Reference: style presets", "## Light (default)",
+      "Never choose Dark or Multi-color on your own", `allow at most ${AUTOMATIC_CORRECTION_LIMIT} correction retries`,
+      "fully autonomous", "never pause to ask for approval",
+      "<name>.review-fit.png", "<name>.review-layout.png", "<name>.review-connectors.png", "<name>.review.png",
+      // The CLI check and topic references are embedded; troubleshooting stays on demand.
+      "report failures as a text result", "CLI status (already checked",
+      "# Packaged references (pre-loaded — do not re-read these files)",
+      "## Reference: diagram types (pre-loaded from", "## Reference: XML authoring (pre-loaded from",
+      "troubleshooting.md` (the one reference kept on-demand)",
+    ]) expect(workflow).toContain(instruction);
+    expect(workflow).not.toMatch(/approval before|explicit user approval|wait for approval|agent|Before starting, read|first read/i);
+    expect(workflow).toMatch(/(?:cannot|can.t) view images|image (?:support|capability)/i);
+    expect.soft(/(?:auto-rout|unchecked rout)/i.test(workflow), "workflow distinguishes unchecked routes").toBe(true);
+    expect.soft(/(?:process[- ]local|(?:current|running|same) (?:Pi )?process)/i.test(workflow), "workflow describes process-local preview tracking").toBe(true);
+    expect(workflow.includes("only the latest review image remains"), "workflow must not promise on-disk retention").toBe(false);
+  }));
 
   it("drawio_validate tool reports a clean sample", () => withRegistered(async (dir, { tools }) => {
     const file = join(dir, "s.drawio");
