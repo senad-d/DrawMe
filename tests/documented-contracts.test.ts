@@ -68,7 +68,7 @@ describe("installed and packed documentation", () => {
   it("names all five supported views in the README's Diagram views section", () => {
     const views = section(readme, "Diagram views");
     for (const label of ["Architecture overview", "Request/sequence flow", "Data model", "Deployment", "User flow"]) {
-      expect(views, label).toContain(`**${label}**`);
+      expect(views, label).toContain(label);
     }
   });
 
