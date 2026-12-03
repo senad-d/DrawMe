@@ -51,6 +51,7 @@ DrawMe is a native Pi **extension** for diagram authoring. Describe a diagram an
 
 - [Implementation Status](#implementation-status)
 - [Extension Reference](#extension-reference)
+- [Diagram views](#diagram-views)
 - [Quick Start](#quick-start)
 - [Installation](#installation)
 - [Commands](#commands)
@@ -80,6 +81,14 @@ This checkout implements the DrawMe core loop as a Pi extension:
 ## Extension Reference
 
 [`docs/reference.md`](docs/reference.md) catalogs the extension's public surface — every command, tool option, default, output behavior, and functional limitation — for other projects and integrations that use DrawMe. It is documentation, not runtime input: the `/drawme` workflow and the registered tool descriptions carry the complete operational instructions themselves.
+
+## Diagram views
+
+- **Architecture overview** — what each part does and how the parts interact.
+- **Request/sequence flow** — what happens during one request, in order.
+- **Data model** — which records exist and how they relate.
+- **Deployment** — where the running parts live and how they connect.
+- **User flow** — what a person can do and what they see next.
 
 ## Quick Start
 
