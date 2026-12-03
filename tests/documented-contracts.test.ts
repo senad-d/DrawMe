@@ -65,6 +65,13 @@ function availableTarget(href: string, from: string, packed: Set<string>): boole
 }
 
 describe("installed and packed documentation", () => {
+  it("README Diagram views section names the five views", () => {
+    const views = section(readme, "Diagram views");
+    for (const label of ["Architecture overview", "Request/sequence flow", "Data model", "Deployment", "User flow"]) {
+      expect(views, label).toContain(label);
+    }
+  });
+
   it("documents a Git install source whose actual Pi clone origin is the manifest repository", async () => {
     // Resolve beside Pi's installed entry; use the same parser as its package manager, not a reimplementation.
     const moduleUrl = new URL("./utils/git.js", import.meta.resolve("@earendil-works/pi-coding-agent"));
