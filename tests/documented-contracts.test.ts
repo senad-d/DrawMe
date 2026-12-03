@@ -65,7 +65,7 @@ function availableTarget(href: string, from: string, packed: Set<string>): boole
 }
 
 describe("installed and packed documentation", () => {
-  it("names all five supported views in the README's Diagram views section", () => {
+  it("README Diagram views section names the five views", () => {
     const views = section(readme, "Diagram views");
     for (const label of ["Architecture overview", "Request/sequence flow", "Data model", "Deployment", "User flow"]) {
       expect(views, label).toContain(label);
