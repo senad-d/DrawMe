@@ -72,7 +72,7 @@ DrawMe is a native Pi **extension** for diagram authoring. Describe a diagram an
 
 This checkout implements the DrawMe core loop as a Pi extension:
 
-- Ten model-callable tools (`drawio_check`, `drawio_export`, `drawio_animate`, `drawio_validate`, `drawio_fit_canvas`, `drawio_shapesearch`, `drawio_from_mermaid`, `drawio_layout`, `drawio_explain`, `drawio_open`) and three commands (`/drawme`, `/drawme-check`, `/drawme-export`).
+- Eleven model-callable tools (`drawio_check`, `drawio_export`, `drawio_animate`, `drawio_validate`, `drawio_fit_canvas`, `drawio_shapesearch`, `drawio_from_mermaid`, `drawio_layout`, `drawio_explain`, `drawio_open`, `drawio_guide`) and three commands (`/drawme`, `/drawme-check`, `/drawme-export`).
 - A guided `/drawme` workflow that steers authoring, validation after every edit, a gated multi-pass visual review, and autonomous final multi-format export.
 - Pure-TypeScript structural linting, `-e` PNG IEND repair, shape search over a bundled index, and diagram-to-Markdown description — no Python runtime required.
 - Native draw.io binary resolution across macOS/Linux/Windows/WSL, headless-Linux `xvfb-run` handling, and version-gated Mermaid conversion and ELK auto-layout.
@@ -171,6 +171,7 @@ Registered for the model to call directly.
 | `drawio_layout` | Re-place nodes / route edges with an ELK preset (`verticalFlow`, `horizontalFlow`, `verticalTree`, `horizontalTree`, `radialTree`, `organic`) for large graphs. Requires draw.io **30.2.4 or newer**. |
 | `drawio_explain` | Describe an existing `.drawio` as structured Markdown (components by container, relations) — for READMEs/PR summaries or model read-back. |
 | `drawio_open` | Open a `.drawio`/export in the OS default app (draw.io desktop) for fine-tuning. |
+| `drawio_guide` | Return the packaged authoring guides `/drawme` pre-loads (diagram types, XML authoring, style presets, Mermaid authoring, troubleshooting), for agents that author without the command. |
 
 ## Architecture
 

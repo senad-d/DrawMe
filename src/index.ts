@@ -6,7 +6,7 @@
  *
  * Tools:    drawio_check · drawio_export · drawio_animate · drawio_validate
  *           drawio_fit_canvas · drawio_from_mermaid · drawio_layout · drawio_shapesearch
- *           drawio_explain · drawio_open
+ *           drawio_explain · drawio_open · drawio_guide
  * Commands: /drawme · /drawme-check · /drawme-export
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -44,6 +44,23 @@ import { MAX_STORYBOARD_FRAMES } from "./storyboard";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REF_DIR = resolve(HERE, "..", "assets", "references");
+
+const GUIDE_TOPICS = {
+  "diagram-types": "diagram-types.md",
+  "xml-authoring": "xml-authoring.md",
+  "style-presets": "style-presets.md",
+  "mermaid-authoring": "mermaid-authoring.md",
+  troubleshooting: "troubleshooting.md",
+} as const;
+type GuideTopic = keyof typeof GUIDE_TOPICS;
+
+async function readReference(name: string): Promise<string | null> {
+  try {
+    return await readFile(resolve(REF_DIR, name), "utf8");
+  } catch {
+    return null;
+  }
+}
 
 const FORMATS = ["png", "svg", "pdf", "jpg"] as const satisfies readonly ExportFormat[];
 const MODES = ["preview", "final"] as const satisfies readonly ExportMode[];
@@ -473,6 +490,30 @@ export default function drawme(pi: ExtensionAPI): void {
     },
   });
 
+  pi.registerTool({
+    name: "drawio_guide",
+    label: "draw.io: guide",
+    description:
+      "Return DrawMe's packaged authoring guides, the same ones /drawme pre-loads: diagram-types (choose a view; composition, label, and review rules per notation), xml-authoring (file skeleton, sizing, containers, connectors, anchors, defect→fix recipes, layout), style-presets (Light/Dark/Multi-color themes and motion design), mermaid-authoring (syntax for drawio_from_mermaid), and troubleshooting (export and platform failures). Read once before authoring when /drawme did not start the run.",
+    promptSnippet: "Read DrawMe's authoring guides (view selection, XML authoring, style presets) before writing a diagram.",
+    parameters: Type.Object({
+      topics: Type.Array(Type.Union(Object.keys(GUIDE_TOPICS).map((topic) => Type.Literal(topic))), {
+        minItems: 1,
+        description: "Guides to return: diagram-types, xml-authoring, style-presets, mermaid-authoring, troubleshooting",
+      }),
+    }),
+    async execute(_id, params) {
+      const topics = [...new Set(params.topics as GuideTopic[])];
+      const sections = await Promise.all(topics.map(async (topic) => {
+        const content = await readReference(GUIDE_TOPICS[topic]);
+        return content === null
+          ? `# Guide: ${topic}\n\nGuide failed: could not read ${resolve(REF_DIR, GUIDE_TOPICS[topic])}`
+          : `# Guide: ${topic}\n\n${content.trim()}`;
+      }));
+      return textResult(sections.join("\n\n---\n\n"), { topics });
+    },
+  });
+
   pi.registerCommand("drawme", {
     description: "Generate a .drawio diagram from a natural-language description",
     handler: async (args, ctx) => {
@@ -481,13 +522,6 @@ export default function drawme(pi: ExtensionAPI): void {
         ctx.ui.notify("Usage: /drawme <description of the diagram to create>", "info");
         return;
       }
-      const readReference = async (name: string): Promise<string | null> => {
-        try {
-          return await readFile(resolve(REF_DIR, name), "utf8");
-        } catch {
-          return null;
-        }
-      };
       const cli = await resolveBinary();
       pi.sendUserMessage(
         drawmeWorkflow(desc, REF_DIR, cli, {

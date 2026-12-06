@@ -112,7 +112,7 @@ describe("desktop opener trust", () => {
     } finally {
       cwd.mockRestore();
     }
-    expect(spawnMock).toHaveBeenCalledExactlyOnceWith("xdg-open", [document], expect.not.objectContaining({ shell: true }));
+    expect(spawnMock).toHaveBeenCalledExactlyOnceWith("/usr/bin/xdg-open", [document], expect.not.objectContaining({ shell: true }));
   });
 
   it("reports a missing Linux launcher as an actionable failure", async () => {

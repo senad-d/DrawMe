@@ -44,7 +44,7 @@ describe("extension registration", () => {
     const { tools, commands } = register();
     expect([...tools.keys()].sort()).toEqual([
       "drawio_animate", "drawio_check", "drawio_explain", "drawio_export", "drawio_fit_canvas",
-      "drawio_from_mermaid", "drawio_layout", "drawio_open", "drawio_shapesearch", "drawio_validate",
+      "drawio_from_mermaid", "drawio_guide", "drawio_layout", "drawio_open", "drawio_shapesearch", "drawio_validate",
     ]);
     expect([...commands.keys()].sort()).toEqual(["drawme", "drawme-check", "drawme-export"]);
   });
@@ -117,6 +117,16 @@ describe("extension registration", () => {
     const { tools } = register();
     const res = await tools.get("drawio_shapesearch")!.execute("t", { query: "rectangle", limit: 1 });
     expect(textOf(res.content[0])).toContain("Rectangle");
+  });
+
+  it("drawio_guide returns each requested packaged guide once", async () => {
+    const { tools } = register();
+    const res = await tools.get("drawio_guide")!.execute("t", { topics: ["xml-authoring", "style-presets", "xml-authoring"] }, undefined, undefined, {});
+    const text = (res.content[0] as { text: string }).text;
+    expect(text.match(/^# Guide: /gm)).toHaveLength(2);
+    expect(text).toContain("# Authoring .drawio XML");
+    expect(text).toContain("# Style presets");
+    expect(text).not.toContain("Guide failed");
   });
 
   it("drawio_explain tool describes a sample as Markdown", () => withRegistered(async (dir, { tools }) => {

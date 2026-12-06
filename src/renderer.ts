@@ -308,7 +308,7 @@ function launchXdgOpen(document: string): Promise<void> {
   return new Promise((resolve, reject) => {
     let child;
     try {
-      child = spawn(operation, [document], { detached: true, stdio: "ignore" });
+      child = spawn("/usr/bin/xdg-open", [document], { detached: true, stdio: "ignore" });
     } catch (error) {
       reject(failure(startFailure(operation, error)));
       return;

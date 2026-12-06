@@ -18,6 +18,7 @@ Always read the result text. These prefixes indicate failure even if the tool ca
 | `drawio_shapesearch` | No | No |
 | `drawio_explain` | No | No |
 | `drawio_open` | No CLI check; requires an OS file handler | No |
+| `drawio_guide` | No | No |
 | `drawio_export` | Yes | No |
 | `drawio_animate` | Yes | No |
 | `drawio_from_mermaid` | Yes | Yes |
@@ -472,12 +473,30 @@ Platform behavior:
 
 - macOS: `open`;
 - Windows: the system file-association helper, without `cmd.exe`;
-- Linux: `xdg-open`.
+- Linux: `/usr/bin/xdg-open` (requires the system `xdg-utils` package; does not look up the launcher on `PATH`).
 
 Use it when the user requests desktop review or accepts an offer to fine-tune the source manually. Opening a document is a user-visible side effect.
 
 ```text
 drawio_open({ "path": "architecture.drawio" })
+```
+
+---
+
+### `drawio_guide`
+
+Returns the packaged authoring guides as Markdown, the same files `/drawme` pre-loads. Use it when a run starts without `/drawme`, such as an agent given its task by another program.
+
+#### Options
+
+| Option | Type | Required | Description |
+| --- | --- | --- | --- |
+| `topics` | string[] | Yes | One or more of `diagram-types`, `xml-authoring`, `style-presets`, `mermaid-authoring`, `troubleshooting`. Repeated topics are returned once. |
+
+Each guide starts with a `# Guide: <topic>` heading. A guide that cannot be read is reported in its section as `Guide failed:` with the path.
+
+```text
+drawio_guide({ "topics": ["diagram-types", "xml-authoring", "style-presets"] })
 ```
 
 ## Authoring-mode selection

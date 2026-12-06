@@ -4,7 +4,11 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-06
+
+### Added
+
+- `drawio_guide` returns the packaged authoring guides to agents that start without `/drawme`.
 
 ### Changed
 
@@ -12,6 +16,7 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- The Linux desktop opener invokes `/usr/bin/xdg-open` directly instead of resolving the launcher on `PATH`.
 - Explicit raster sizes are now subject to the 6,000,000-pixel budget, including the border. `drawio_export` exposes `width` only; `height` is internal. See the [export reference](docs/reference.md#drawio_export) for format-specific sizing.
 
 ## [0.3.0] - 2026-12-02
