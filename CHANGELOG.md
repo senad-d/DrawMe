@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-06
+
+- New `drawio_guide` tool returns the packaged authoring guides that `/drawme` pre-loads, so an agent that starts without the command can read them.
+- The README now explains which of the five supported diagram views to choose.
+
 ## [0.4.0] - 2026-12-06
 
 ### Added
