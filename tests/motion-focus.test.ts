@@ -4,6 +4,7 @@ import { type DomEl, attr, elemChildren } from "../src/dom";
 import { compileMotion, injectMotion, motionCells, svgPresentation } from "../src/motion";
 import { type MotionLayer, type MotionSpec, type MotionVersion } from "../src/motion-contract";
 import { applyHighlight, focusAt } from "../src/motion-focus";
+import { applyReveal } from "../src/motion-reveal";
 import { assertStandaloneImages, walkElements } from "../src/svg-helpers";
 
 const parser = new DOMParser();
@@ -107,25 +108,21 @@ describe("focus strength samples", () => {
 });
 
 describe("focus SVG layer", () => {
-  it("adds a 3px accent for the one-pixel shaft inside a reveal mask, retaining native flow and decor", () => {
-    // Simulate the layer-order contract: reveal owns the mask and may move the original
-    // shaft, while parts() still returns that same painted node.
-    const masked: MotionLayer = (c) => {
-      const wrapper = c.doc.createElementNS("http://www.w3.org/2000/svg", "g");
-      wrapper.setAttribute("mask", "url(#reveal-mask)");
-      const original = c.parts("e").shafts[0] as unknown as NonNullable<typeof c.doc.documentElement>;
-      original.parentNode!.insertBefore(wrapper, original);
-      wrapper.appendChild(original);
-    };
-    const svg = render({ loop: false, steps: [{ effect: "highlight", cells: ["e"], color: GREEN }] }, [masked, applyHighlight]);
+  it("glows outside the actual reveal mask while masking the 3px accent shaft and preserving native flow", () => {
+    const svg = render({ loop: false, steps: [
+      { effect: "drawIn", cells: ["e"], duration: 1000 },
+      { effect: "highlight", cells: ["e"], duration: 1000, color: GREEN },
+    ] }, [applyReveal, applyHighlight]);
     assertStandaloneImages(svg);
     const root = parser.parseFromString(svg, "image/svg+xml").documentElement as unknown as DomEl;
-    const nodes = walkElements(root);
-    const maskedPaths = elemChildren(nodes.find((node) => attr(node, "mask") === "url(#reveal-mask)")!);
-    const [original, focus] = maskedPaths;
+    const edge = walkElements(root).find((node) => attr(node, "data-cell-id") === "e")!;
+    const [original, focus] = elemChildren(elemChildren(edge)[0]);
     expect(focus.hasAttribute("data-drawme-focus")).toBe(true);
     expect(focus.getAttribute("pointer-events")).toBe("none");
+    expect(svgPresentation(focus, "mask")).toBeNull();
     const overlay = elemChildren(focus)[0];
+    expect(svgPresentation(original, "mask")).toMatch(/^url\(#drawme-motion-part-\d+\)$/);
+    expect(svgPresentation(overlay, "mask")).toBe(svgPresentation(original, "mask"));
     expect(original.getAttribute("stroke")).toBe("#475569");
     expect(overlay.getAttribute("d")).toBe(original.getAttribute("d"));
     expect(overlay.getAttribute("stroke-dasharray")).toBe("6 6");
@@ -134,7 +131,7 @@ describe("focus SVG layer", () => {
     expect(overlay.hasAttribute("data-drawme-native-flow")).toBe(true);
     expect(svg).toContain('d="M 370.88 151 L 363.88 154.5 L 363.88 147.5 Z" fill="#475569"');
     expect(svg).toContain("<text>send request</text>");
-    expect(svg).toContain(`40% { stroke: ${GREEN}; stroke-width: 3; filter: drop-shadow(0px 0px 12px ${GREEN});`);
+    expect(svg).toContain(`70% { stroke: ${GREEN}; stroke-width: 3; filter: drop-shadow(0px 0px 12px ${GREEN});`);
     expect(svg).toContain("100% { stroke: transparent; stroke-width: 1; filter: none; }");
   });
 
