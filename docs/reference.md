@@ -192,7 +192,7 @@ On stored replay, omitted loop controls inherit the stored values or their playb
 | `duration` | All | Finite (0, 60,000] ms for visual effects. Required for `wait`, which accepts 0–60,000 ms. Fractional values such as 0.5 ms are valid. |
 | `delay` | All | Start offset in ms, −60,000 to 60,000; default `0`. |
 | `stagger` | Consecutive cells | 0–60,000 ms; default `0`. A chained `travel` may not use nonzero stagger. |
-| `parallel` | All but the first step | Boolean; default `false`. Anchor to the previous step's start instead of the previous batch's latest end. |
+| `parallel` | All but the first step | Boolean; default `false`. Anchor to the previous step's start instead of the latest end among all steps scheduled so far. |
 | `direction` | `slideIn`, `slideOut` | `up` (default), `down`, `left`, or `right`. This is the direction of movement. |
 | `distance` | `slideIn`, `slideOut` | 0–2048 px; default `32`. |
 | `scale` | `popIn`, `popOut` | Greater than 0 through 1; default `0.6`. |
@@ -211,21 +211,21 @@ Numeric endpoints are inclusive except where stated. Supply effect-specific fiel
 | --- | --- | --- | --- |
 | `fadeIn` | Hidden or dimmed cell | 600 ms | Restore visibility. |
 | `fadeOut` | Visible cell | 500 ms | Fade out. |
-| `dim` | Cell | 500 ms | Fade to `value`; use `fadeIn` to restore. |
+| `dim` | Visible cell | 500 ms | Fade to `value`; use `fadeIn` to restore. |
 | `popIn` / `popOut` | Hidden / visible cell | 550 ms | Fade while scaling in from / out to `scale`. |
 | `slideIn` / `slideOut` | Hidden / visible cell | 650 ms | Fade while moving in / out, in `direction`. |
 | `drawIn` / `erase` | Hidden / visible connector | 900 ms | Reveal the shaft, or retract it from target to source, preserving solid, dashed, or flowing strokes. |
 | `highlight` | Visible cell | 1000 ms | Pulse emphasis; scale a shape or make the connector's stroke stand out. |
-| `release` | Held cell | 300 ms | Return the cell to its authored appearance. |
+| `release` | Held cell | 300 ms | Remove the held highlight without changing the cell's opacity. |
 | `travel` | Visible connector | 1400 ms | Move eased dots along the line, with a stroke-scaled radius, page-colored rim, and a pulse on arrival at a visible receiving shape. |
 | `wait` | None | required | Pause without adding a storyboard candidate. |
 
 #### Scheduling and validation
 
-- A nonparallel step anchors at the previous batch's latest end (0 for the first step). A parallel step stays in the same batch and anchors at the immediately preceding step's actual start. Add `delay` to the anchor, clamp to 0, then add `i × stagger` for zero-based cell index `i` (except on a chain, where the duration covers all the listed edges). A shorter overlapping step never cuts an earlier step short. For example, an 800 ms draw followed by a 500 ms entrance with `delay:-200` runs from 0 to 1100 ms before the loop hold: the entrance starts at 600 ms. Positive delay moves the start later.
+- A nonparallel step anchors at the latest end among all steps scheduled so far (0 for the first step). A parallel step stays in the same batch and anchors at the immediately preceding step's actual start. Add `delay` to the anchor, clamp to 0, then add `i × stagger` for zero-based cell index `i` (except on a chain, where the duration covers all the listed edges). A shorter overlapping step never cuts an earlier step short. For example, an 800 ms draw followed by a 500 ms entrance with `delay:-200` runs from 0 to 1100 ms before the loop hold: the entrance starts at 600 ms. Positive delay moves the start later.
 - The sequence before the hold may be at most 300,000 ms. For enhanced loops the last `min(hold, loopFade)` ms of the hold reset animated differences to the initial state. The reset adds no time. A zero hold or zero fade disables the transition. `loop:false` plays once and freezes on the final state, ignoring the hold and fade.
 - A cell whose first actual effect is an entrance starts hidden; other cells start in their authored state. A dimmed cell can `fadeIn`, but a fully visible cell cannot enter again. Exits need visible cells. Missing, authored-hidden, wrong-kind, and duplicate targets, overlapping effects that compete for a cell, invalid ancestor visibility at the scheduled time, and no effective visual change are errors. Touching time intervals may hand off, but offsets do not permit duplicate targets in one parallel batch.
-- A chained `travel` uses one dot across at least two distinct, directed connectors in order, within one step duration. Each leg must arrive at the shape the next leg leaves. Follow source to target unless only the start arrow is present. Use independent travel for branches or for a train of dots on one edge. A held highlight can coexist with travel; release it before exiting or highlighting the same cell again. Releasing a cell without an active hold is an error.
+- A chained `travel` uses one dot across at least two distinct, directed connectors in order, within one step duration. Each leg must arrive at the shape the next leg leaves. Follow source to target unless only the start arrow is present. Use independent travel for branches or for a train of dots on one edge. A held highlight can coexist with travel; release it before exiting, dimming to zero, or highlighting the same cell again. Releasing a cell without an active hold is an error.
 - Enhanced `drawIn` masks the painted route rather than replacing its dash pattern. The source decoration appears at departure. The target decoration appears as the line approaches the target, and labels appear as the line passes their authored positions. `erase` reverses the reveal. Native moving dashes retain their own animation.
 
 #### Storage and compatibility
