@@ -62,6 +62,14 @@ function pinnedEnd(edge: DomEl, end: "source" | "target", byId: ById): Point | n
   return endpoint(edge, end, byId);
 }
 
+function simplePerimeter(cell: DomEl): boolean {
+  const style = attr(cell, "style") ?? "";
+  const perimeter = styleValue(style, "perimeter");
+  if (perimeter !== undefined) return perimeter === "rectanglePerimeter";
+  // The ellipse preset projects corner pins onto the oval, not the bounding box.
+  return styleValue(style, "shape") !== "ellipse" && !style.split(";").includes("ellipse");
+}
+
 function knownTerminal(edge: DomEl, end: "source" | "target", byId: ById, adjacent: Point): Point | null {
   const id = attr(edge, end);
   if (id === null) return fixedPoint(edge, end, parentOrigin(edge, byId));
@@ -71,8 +79,9 @@ function knownTerminal(edge: DomEl, end: "source" | "target", byId: ById, adjace
   const key = end === "source" ? "exit" : "entry";
   if (styleValue(style, `${end}Port`) || Number(styleValue(style, `${key}Dx`) ?? 0) !== 0 || Number(styleValue(style, `${key}Dy`) ?? 0) !== 0) return null;
   if (styleValue(style, `${key}X`) !== undefined || styleValue(style, `${key}Y`) !== undefined) {
-    return pinnedEnd(edge, end, byId);
+    return styleValue(style, `${key}Perimeter`) === "0" || simplePerimeter(cell) ? pinnedEnd(edge, end, byId) : null;
   }
+  if (!simplePerimeter(cell)) return null;
   const box = absRect(cell, byId);
   if (!box) return null;
   const [x, y, w, h] = box;

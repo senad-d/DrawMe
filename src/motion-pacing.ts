@@ -89,8 +89,24 @@ function sameGroup(group: Group, phase: Phase, member: Group["member"], block: B
   return block.start < group.end || group.member === undefined || member === undefined || group.member === member;
 }
 
-function pauseWarning(before: Group, after: Block, busyUntil: number): PacingWarning | null {
+/** End of the last per-cell interval that starts by the boundary (possibly still in progress). */
+function occupiedUntil({ step, start, end, duration, stagger }: ScheduledStep, boundary: number): number {
+  if (start > boundary) return 0;
+  if (end <= boundary || stagger === 0) return end;
+  // Search the arithmetic progression without allocating cell events when the board is disabled.
+  let first = 0;
+  let last = (step.cells?.length ?? 1) - 1;
+  while (first < last) {
+    const middle = Math.ceil((first + last) / 2);
+    if (start + middle * stagger <= boundary) first = middle;
+    else last = middle - 1;
+  }
+  return start + first * stagger + duration;
+}
+
+function pauseWarning(before: Group, after: Block, preceding: ScheduledStep[]): PacingWarning | null {
   // A wait can overlap either group. Only the gap in actual visual work counts.
+  const busyUntil = preceding.reduce((latest, step) => Math.max(latest, occupiedUntil(step, after.start)), 0);
   const { min, max } = MOTION_PACING.pause;
   if (after.start >= busyUntil + min && after.start <= busyUntil + max) return null;
   const gap = Math.max(0, after.start - busyUntil);
@@ -100,7 +116,7 @@ function pauseWarning(before: Group, after: Block, busyUntil: number): PacingWar
 function groupWarnings(roles: Roles, tl: Timeline): PacingWarning[] {
   const warnings: PacingWarning[] = [];
   let group: Group | undefined;
-  let busyUntil = 0;
+  const preceding: ScheduledStep[] = [];
   for (const block of blocks(tl)) {
     const { first, end, epoch, lastIndex } = block;
     const phase = phaseOf(roles, first);
@@ -110,11 +126,11 @@ function groupWarnings(roles: Roles, tl: Timeline): PacingWarning[] {
       group.last = Math.max(group.last, lastIndex);
       group.end = Math.max(group.end, end);
     } else {
-      const warning = group ? pauseWarning(group, block, busyUntil) : null;
+      const warning = group ? pauseWarning(group, block, preceding) : null;
       if (warning) warnings.push(warning);
       group = { phase, member, epoch, end, last: lastIndex };
     }
-    busyUntil = Math.max(busyUntil, end);
+    preceding.push(...block.members);
   }
   return warnings;
 }
