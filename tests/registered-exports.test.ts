@@ -3,8 +3,10 @@ import { copyFile, readFile, realpath, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path";
 import { resizeImage } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
+import { elements } from "./motion-artifacts";
+import { boardTiles, cellByLabel, geometry, point } from "./registered-board";
 import {
-  active, assertFailure, assertImage, assertTextOnly, blue, digest, makeRendererFail, motion, oversized,
+  active, assertFailure, assertImage, assertTextOnly, blue, boardInputs, digest, journeyPage, makeRendererFail, motion, oversized,
   pauseRenderer, preview, privateMarker, red, register, remember, renameMock, renderCount, session, text, useRaster,
   type Result,
 } from "./registered-fixture";
@@ -70,6 +72,30 @@ describe("registered export interruption", () => {
     expect(renderCount).toBe(1);
     expect(active.size).toBe(0);
     expect(existsSync(join(session, "same.svg"))).toBe(false);
+  });
+});
+
+describe("registered storyboard geometry", () => {
+  it("does not present a bounding-box corner as the source port of an elliptical perimeter", async () => {
+    const pi = await register(), input = "ellipse.drawio";
+    const source = journeyPage().replace('value="Browser" style="', 'value="Browser" style="ellipse;')
+      .replace("exitX=1;exitY=0.5;", "exitX=1;exitY=0;");
+    await writeFile(join(session, input), source);
+    const result = await pi.call("drawio_animate", { input, loop: false, steps: [{ effect: "drawIn", cells: ["hop1"], duration: 800, ease: "linear" }] });
+    expect(text(result)).toMatch(/^Animated /);
+    const tile = boardTiles(boardInputs[0]).find(({ ms }) => ms === 400);
+    if (!tile) throw new Error("Missing the 400ms draw tile");
+    const start = tile.cells.flatMap((cell) => elements(cell, "mxPoint")).find((p) => p.getAttribute("as") === "sourcePoint");
+    if (/playback-only/i.test(tile.caption)) {
+      expect(start, "an unresolved route must not contain a synthetic shaft").toBeUndefined();
+      return;
+    }
+    expect(start, "a supported route must contain the partial shaft").toBeDefined();
+    const ellipse = point(geometry(cellByLabel(tile.cells, "Browser")));
+    const pin = point(start!);
+    // The corner constraint projects radially to the perimeter of a 60×40 ellipse.
+    expect(pin.x - ellipse.x).toBeCloseTo(30 + 30 / Math.SQRT2, 1);
+    expect(pin.y - ellipse.y).toBeCloseTo(20 - 20 / Math.SQRT2, 1);
   });
 });
 

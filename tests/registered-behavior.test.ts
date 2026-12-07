@@ -4,7 +4,7 @@ import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Value } from "typebox/value";
 import { describe, expect, it } from "vitest";
-import { cellReduced, cellTrack, cssText, elements, parseXml, reducedCss, storedMotion } from "./motion-artifacts";
+import { checkEditedJourneySvg, parseXml, storedMotion } from "./motion-artifacts";
 import { boardTiles, cellByLabel, styleValue } from "./registered-board";
 import {
   assertFailure, assertImage, assertTextOnly, boardInputs, digest, graph, host, journeyPage, motion, register, renderer,
@@ -267,35 +267,6 @@ function expectWarning(result: Result, code: string, actualMs: number, step: num
   expect(text(result)).toContain(warning.message);
 }
 
-function checkEditedSvg(svg: ReturnType<typeof parseXml>, once = false) {
-  const css = cssText(svg);
-  const cdn = cellTrack(css, "b", "opacity");
-  expect(cdn).toMatchObject({ ms: once ? 3300 : 4900, infinite: !once });
-  expect(cdn.points).toEqual(expect.arrayContaining([
-    expect.objectContaining({ ms: 1100, value: "0" }), // starts 200ms before the shaft arrives
-    expect.objectContaining({ ms: 1600, value: "1" }),
-    ...(once ? [] : [expect.objectContaining({ ms: 4700, value: "1" })]),
-  ]));
-  expect(cdn.points.at(-1)?.value).toBe(once ? "1" : "0");
-  const translation = cellTrack(css, "b", "transform");
-  expect(translation.points).toEqual(expect.arrayContaining([expect.objectContaining({ value: expect.stringMatching(/78px/) })]));
-  expect(cellReduced(css, "b", "opacity")).toMatch(/^1\s*!important$/);
-  expect(reducedCss(css)).toMatch(/display:\s*none\s*!important/);
-  expect(elements(svg, "mask").length).toBeGreaterThan(0);
-  expect(elements(svg, "script")).toHaveLength(0);
-
-  const motion = elements(svg, "animateMotion");
-  expect(motion).toHaveLength(1);
-  expect(motion[0].getAttribute("calcMode")).toBe("spline");
-  expect(motion[0].getAttribute("repeatCount")).toBe(once ? "1" : "indefinite");
-  const mpath = elements(motion[0], "mpath")[0];
-  const href = mpath?.getAttribute("href") ?? mpath?.getAttribute("xlink:href");
-  const path = motion[0].getAttribute("path") ?? elements(svg, "path").find((el) => `#${el.getAttribute("id")}` === href)?.getAttribute("d");
-  const points = path?.match(/-?\d+(?:\.\d+)?/g)?.map(Number);
-  expect(points?.slice(0, 2), "starts at the painted source of hop 1").toEqual([100, 120]);
-  expect(points?.slice(-2), "ends at the painted target of hop 3").toEqual([640, 120]);
-}
-
 function checkEditedBoard() {
   const tiles = boardTiles(boardInputs.at(-1)!);
   const times = tiles.map(({ ms }) => ms);
@@ -364,7 +335,7 @@ describe("registered author–review–edit motion", () => {
     expectWarning(edited, "group-pause", 0, 3);
     const written = await readFile(file), storyboard = await readFile(board);
     expect(storedMotion(parseXml(written.toString("utf8")))).toMatchObject(["drawmeMotion/2", { steps, hold: 1600, loopFade: 200 }]);
-    checkEditedSvg(parseXml(await readFile(svg, "utf8")));
+    checkEditedJourneySvg(parseXml(await readFile(svg, "utf8")));
     const frames = checkEditedBoard();
     expect(edited.details).toMatchObject({ storyboardFrames: frames, storyboardSha256: digest(storyboard) });
     expect((edited.details as { storyboardFramesTotal: number }).storyboardFramesTotal).toBeGreaterThan(frames);
@@ -380,11 +351,11 @@ describe("registered author–review–edit motion", () => {
     expect(boardInputs).toHaveLength(priorBoards);
     expect(await readFile(board)).toEqual(storyboard);
     expect(await readFile(file)).toEqual(written);
-    checkEditedSvg(parseXml(await readFile(svg, "utf8")));
+    checkEditedJourneySvg(parseXml(await readFile(svg, "utf8")));
 
     const once = await pi.call("drawio_animate", { input, loop: false, storyboard: false });
     expect(once.details).toMatchObject({ loop: false, sequenceMs: 3300, durationMs: 3300, travellingDots: 1 });
-    checkEditedSvg(parseXml(await readFile(svg, "utf8")), true);
+    checkEditedJourneySvg(parseXml(await readFile(svg, "utf8")), true);
   });
 
   it.each([
@@ -402,6 +373,22 @@ describe("registered author–review–edit motion", () => {
     expect(await readFile(file, "utf8")).toBe(source);
     expect(await readFile(svg, "utf8")).toBe("prior SVG");
     expect(await readFile(board, "utf8")).toBe("prior board");
+  });
+
+  it("measures the real idle pause before a focus step inside a stagger gap with the board off", async () => {
+    const pi = await register();
+    await writeFile(join(session, journeyInput), journeyPage());
+    const result = await pi.call("drawio_animate", { input: journeyInput, loop: false, storyboard: false, steps: [
+      { effect: "fadeIn", cells: ["a", "b"], duration: 500, stagger: 1000 },
+      { effect: "dim", cells: ["c"], duration: 100, delay: -650 },
+    ] });
+    expect(text(result)).toMatch(/^Animated /);
+    expect(result.details).toMatchObject({ saved: true, sequenceMs: 1500 });
+    expectWarning(result, "peer-stagger", 1000, 1);
+    // The peers run at 0–500 and 1000–1500; focus starts at 850 after 350ms of real idle time.
+    const { pacingWarnings } = result.details as { pacingWarnings: unknown[] };
+    expect(pacingWarnings).not.toContainEqual(expect.objectContaining({ code: "group-pause", step: 1 }));
+    expect(boardInputs).toHaveLength(0);
   });
 
   it("leaves previous SVG, PNG and source intact when the staged board is invalid", async () => {

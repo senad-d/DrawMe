@@ -1,4 +1,5 @@
 import { DOMParser, type Element } from "@xmldom/xmldom";
+import { expect } from "vitest";
 
 export const parseXml = (source: string) => new DOMParser().parseFromString(source, "text/xml");
 export const elements = (node: Element | ReturnType<typeof parseXml>, tag: string) =>
@@ -54,4 +55,55 @@ export function cellReduced(css: string, cell: string, name: string, descendant 
   const selectors = [`g[data-cell-id="${cell}"]${descendant}`, `g[data-cell-id='${cell}']${descendant}`];
   const rule = rules(reducedCss(css)).find(({ selector }) => selectors.includes(selector));
   return property(rule?.body ?? "", name);
+}
+
+function checkChainMovement(svg: ReturnType<typeof parseXml>, once: boolean) {
+  const dots = elements(svg, "circle").filter((circle) => elements(circle, "animateMotion").length > 0);
+  expect(dots, "one physical circle carries all three hops").toHaveLength(1);
+  const [dot] = dots;
+  const motion = elements(dot, "animateMotion");
+  expect(elements(svg, "animateMotion")).toHaveLength(motion.length);
+  const base = [Number(dot.getAttribute("cx")), Number(dot.getAttribute("cy"))];
+  const legs = motion.map((segment) => {
+    expect(segment.getAttribute("calcMode")).toBe("spline");
+    expect(segment.getAttribute("repeatCount")).toBe(once ? "1" : "indefinite");
+    expect(segment.getAttribute("additive")).toBe("sum");
+    const path = segment.getAttribute("path") ?? "";
+    expect(path).toMatch(/^M [\d. -]+ L [\d. -]+$/);
+    const [x, y, u, v] = path.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+    const times = segment.getAttribute("keyTimes")!.split(";").map(Number);
+    const progress = segment.getAttribute("keyPoints")!.split(";").map(Number);
+    const from = progress.lastIndexOf(0), to = progress.indexOf(1);
+    expect(from).toBeGreaterThanOrEqual(0);
+    expect(to).toBeGreaterThan(from);
+    return { start: times[from], end: times[to], offset: [x, y], delta: [u - x, v - y] };
+  }).sort((a, b) => a.start - b.start);
+
+  const points = [base];
+  for (const [i, leg] of legs.entries()) {
+    expect(leg.offset).toEqual([0, 0]); // Each active segment adds its displacement to the same circle.
+    if (i > 0) expect(leg.start).toBeCloseTo(legs[i - 1].end, 9);
+    points.push(points.at(-1)!.map((value, axis) => value + leg.delta[axis]));
+  }
+  // Published SVG positions include the export's 40px margin on both axes.
+  expect(points).toEqual([[140, 160], [280, 160], [340, 160], [480, 160], [540, 160], [680, 160]]);
+}
+
+export function checkEditedJourneySvg(svg: ReturnType<typeof parseXml>, once = false) {
+  const css = cssText(svg);
+  const cdn = cellTrack(css, "b", "opacity");
+  expect(cdn).toMatchObject({ ms: once ? 3300 : 4900, infinite: !once });
+  expect(cdn.points).toEqual(expect.arrayContaining([
+    expect.objectContaining({ ms: 1100, value: "0" }), // starts 200ms before the shaft arrives
+    expect.objectContaining({ ms: 1600, value: "1" }),
+    ...(once ? [] : [expect.objectContaining({ ms: 4700, value: "1" })]),
+  ]));
+  expect(cdn.points.at(-1)?.value).toBe(once ? "1" : "0");
+  const translation = cellTrack(css, "b", "transform");
+  expect(translation.points).toEqual(expect.arrayContaining([expect.objectContaining({ value: expect.stringMatching(/78px/) })]));
+  expect(cellReduced(css, "b", "opacity")).toMatch(/^1\s*!important$/);
+  expect(reducedCss(css)).toMatch(/display:\s*none\s*!important/);
+  expect(elements(svg, "mask").length).toBeGreaterThan(0);
+  expect(elements(svg, "script")).toHaveLength(0);
+  checkChainMovement(svg, once);
 }

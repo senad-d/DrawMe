@@ -283,16 +283,21 @@ describe("documented motion limits and storyboard sampling", () => {
   });
   it.each(motionDocs)("describes valid numeric intervals and bounded storyboard sampling in %s", (path, heading) => {
     const text = (readFileSync(path, "utf8").match(heading)?.[1] ?? "").replace(/[`*]/g, "").replace(/\s+/g, " ");
-    expect(text).toMatch(/\b200\s+steps\b/i);
-    expect(text).toMatch(/\b60[,_ ]?000\s*ms\b/i);
+    expect(text).toMatch(/\b200\s+(?:ordered motion\s+)?steps\b/i);
     expect(text).toMatch(/\b300[,_ ]?000\s*ms\b/i);
-    expect(text).toMatch(/0\.5\s*ms|0\s*<\s*duration|positive duration|duration.{0,40}(?:positive|(?:above|greater than) (?:zero|0)|nonzero|>\s*0)/i);
+    expect(text).toMatch(/0\.5\s*ms|0\s*<\s*duration|positive (?:fractional visual )?durations?|duration.{0,40}(?:positive|(?:above|greater than) (?:zero|0)|nonzero|>\s*0)/i);
     expect(text).not.toMatch(oneMsFloor);
-    expect(text).toMatch(/\b(?:at most|up to)\s+12\s+(?:captioned\s+)?(?:frames|tiles|visual batch ends)\b/i);
-    expect(text).toMatch(/\bfirst\b[^.]{0,80}\blast\b/i);
-    expect(text).toMatch(/wait[^.]*(?:no|without|omit|skip)[^.]*(?:frame|tile)|(?:frames?|tiles?)[^.]*(?:skip|omit|exclude)[^.]*wait/i);
+    expect(text).toMatch(/\b(?:at most|up to)\s+12\s+(?:(?:captioned|selected)\s+)?(?:frames|tiles)\b/i);
+    expect(text).toMatch(/mid-step|midpoints/i);
     expect(text).toMatch(/dim[^.]*fadeIn|fadeIn[^.]*dim/i);
     expect(text).not.toMatch(framePerStep);
+    if (path === "docs/reference.md") {
+      expect(text).toMatch(/\b60[,_ ]?000\s*ms\b/i);
+      expect(text).toMatch(/\bfirst\b[^.]{0,80}\blast\b/i);
+      expect(text).toMatch(/wait[^.]*(?:no|without|omit|skip)[^.]*(?:candidate|frame|tile)|(?:frames?|tiles?)[^.]*(?:skip|omit|exclude)[^.]*wait/i);
+    } else {
+      expect(text).toContain("(../../docs/reference.md#drawio_animate)");
+    }
   });
 
   it("takes 200 steps but not 201 and caps hold, stagger, and wait/visual durations at 60000 ms", () => {
