@@ -7,7 +7,10 @@ import {
 } from "./geometry";
 import { shiftCell } from "./fitcanvas";
 import { authoredOpacity, easedFraction, isDarkBackground, opacityAt, styleValue, travelTerminals } from "./motion";
-import { DEFAULT_ACCENT, MOTION_COLOR, type CompiledMotion, type MotionFrame, type MotionFrameKind, type ScheduledStep, type TravelDot } from "./motion-contract";
+import {
+  DEFAULT_ACCENT, MOTION_COLOR, MOTION_RANGES, POPS, SLIDES,
+  type CompiledMotion, type MotionFrame, type MotionFrameKind, type ScheduledStep, type Timeline, type TravelDot,
+} from "./motion-contract";
 import { focusAt } from "./motion-focus";
 import { revealAt } from "./motion-reveal";
 import { travelDots } from "./motion-travel";
@@ -22,7 +25,8 @@ interface PageEntry {
   cell: DomEl;
 }
 
-type Marker = NonNullable<MotionFrame["markers"]>[number];
+type Marker = NonNullable<MotionFrame["markers"]>[number] & { inheritsOpacity?: boolean };
+type ReviewDot = TravelDot & { inheritsOpacity: boolean };
 type RouteFor = (id: string) => Point[] | null;
 interface ReviewFrame extends MotionFrame {
   focusStrength?: Map<string, number>;
@@ -179,11 +183,36 @@ function visualWindows(motion: CompiledMotion): CellWindow[] {
   });
 }
 
-function reviewTraffic(motion: CompiledMotion): TravelDot[] {
-  if (motion.timeline.version === 2) return travelDots(motion.timeline);
+function transformingCells(timeline: Timeline): Set<string> {
+  const ids = new Set<string>();
+  for (const { step } of timeline.steps) {
+    const scales = POPS.has(step.effect) && (step.scale ?? MOTION_RANGES.scale.default) < 1;
+    const slides = SLIDES.has(step.effect) && (step.distance ?? MOTION_RANGES.distance.default) > 0;
+    if (scales || slides) for (const id of step.cells ?? []) ids.add(id);
+  }
+  return ids;
+}
+
+/** Graph-side equivalent of the SVG travel layer's choice of edge or root paint space. */
+function followsEdgeGroup(dot: TravelDot, timeline: Timeline, transforming: ReadonlySet<string>): boolean {
+  if (dot.legs.length !== 1 || transforming.size === 0) return false;
+  const seen = new Set<string>();
+  for (let id: string | null = dot.legs[0].edgeId; id && !seen.has(id); id = timeline.cells.get(id)?.parent ?? null) {
+    if (transforming.has(id)) return true;
+    seen.add(id);
+  }
+  return false;
+}
+
+function reviewTraffic(motion: CompiledMotion): ReviewDot[] {
+  const { timeline } = motion;
+  if (timeline.version === 2) {
+    const transforming = transformingCells(timeline);
+    return travelDots(timeline).map((dot) => ({ ...dot, inheritsOpacity: followsEdgeGroup(dot, timeline, transforming) }));
+  }
   return motion.dots.map(({ cellId, start, duration, color }) => {
     const arrival = start + duration;
-    return { color, legs: [{ edgeId: cellId, nextEdgeId: null, reversed: false, start, arrival, bridgeEnd: arrival, pulseEnd: arrival, ease: "linear" }] };
+    return { color, inheritsOpacity: true, legs: [{ edgeId: cellId, nextEdgeId: null, reversed: false, start, arrival, bridgeEnd: arrival, pulseEnd: arrival, ease: "linear" }] };
   });
 }
 
@@ -239,15 +268,15 @@ function selected(samples: Candidate[]): Candidate[] {
   return [...chosen].sort((a, b) => a.time - b.time);
 }
 
-function markersAt(traffic: TravelDot[], time: number): Marker[] {
+function markersAt(traffic: ReviewDot[], time: number): Marker[] {
   const markers: Marker[] = [];
-  for (const { color, legs } of traffic) {
+  for (const { color, legs, inheritsOpacity } of traffic) {
     const leg = legs.find(({ start, bridgeEnd }) => time >= start && time < bridgeEnd);
     if (!leg || time === legs[0].start) continue;
     const bridge = time >= leg.arrival;
     const [start, end] = bridge ? [leg.arrival, leg.bridgeEnd] : [leg.start, leg.arrival];
     const fraction = easedFraction(leg.ease, (time - start) / (end - start));
-    markers.push({ edgeId: leg.edgeId, nextEdgeId: leg.nextEdgeId, bridge, fraction: !bridge && leg.reversed ? 1 - fraction : fraction, color });
+    markers.push({ edgeId: leg.edgeId, nextEdgeId: leg.nextEdgeId, bridge, fraction: !bridge && leg.reversed ? 1 - fraction : fraction, color, inheritsOpacity });
   }
   return markers;
 }
@@ -266,7 +295,7 @@ function describeFrame(sample: Candidate, windows: CellWindow[], phases: string[
   return [`${steps.length === 1 ? "Step" : "Steps"} ${names.join(" + ")}`, ...phases].join(" · ");
 }
 
-interface FrameContext { motion: CompiledMotion; windows: CellWindow[]; traffic: TravelDot[]; route: RouteFor }
+interface FrameContext { motion: CompiledMotion; windows: CellWindow[]; traffic: ReviewDot[]; route: RouteFor }
 
 function paintAt(motion: CompiledMotion, time: number) {
   const { timeline } = motion;
@@ -528,14 +557,14 @@ function markerPoint(marker: Marker, tile: Tile): Point | null {
 function markerXml(marker: Marker, tile: Tile, background: string, frame: ReviewFrame): string {
   const point = markerPoint(marker, tile);
   if (!point) return "";
-  const opacity = effectiveOpacity(marker.edgeId, frame, tile.ids);
+  const legacy = frame.legacyDecor !== undefined;
+  const opacity = (marker.inheritsOpacity ?? legacy) ? effectiveOpacity(marker.edgeId, frame, tile.ids) : 1;
   if (opacity <= 0) return "";
   const color = MOTION_COLOR.test(marker.color) ? marker.color : DEFAULT_ACCENT;
-  const legacy = frame.legacyDecor !== undefined;
   const rim = legacy ? "#ffffff" : background;
   const radius = legacy ? 5 : Math.max(2, Math.min(10, strokeWidth(attr(tile.ids.get(marker.edgeId)!, "style")) * 2));
   const x = point[0] + tile.offset[0] - radius, y = point[1] + tile.offset[1] - radius;
-  return `<mxCell id="${tile.fresh("dot")}" style="ellipse;fillColor=${color};strokeColor=${rim};strokeWidth=1.5;opacity=${percent(opacity)};" vertex="1" parent="1"><mxGeometry x="${x}" y="${y}" width="${radius * 2}" height="${radius * 2}" as="geometry"/></mxCell>`;
+  return `<mxCell id="${tile.fresh("dot")}" style="ellipse;fillColor=${color};strokeColor=${rim};strokeWidth=1.5;opacity=${clamp(opacity) * 100};" vertex="1" parent="1"><mxGeometry x="${x}" y="${y}" width="${radius * 2}" height="${radius * 2}" as="geometry"/></mxCell>`;
 }
 
 function decorationName(base: string, sourceIds: Map<string, DomEl>): string {
