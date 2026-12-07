@@ -206,6 +206,14 @@ describe("enhanced motion showcases", () => {
     expect(board.readUInt32BE(20)).toBeGreaterThan(0);
   });
 
+  it.each(showcases)("ships connector glow that can extend beyond the reveal mask: $path", ({ path }) => {
+    const svg = parseXml(readFileSync(resolve(`${path}.animated.svg`), "utf8"));
+    const accents = elements(svg, "g").filter((group) => group.hasAttribute("data-drawme-focus"));
+    const clipped = accents.filter((group) => group.hasAttribute("mask")).map((group) => group.getAttribute("data-drawme-focus"));
+    expect(clipped, "a reveal mask must not clip the glow filter").toEqual([]);
+    expect(accents.some((group) => elements(group, "path").some((shaft) => shaft.hasAttribute("mask")))).toBe(true);
+  });
+
   it.each(showcases)("renders authored overlap and a complete pre-reset/reduced final state: $path", ({ path, focus, chains }) => {
     const source = parseXml(readFileSync(resolve(`${path}.drawio`), "utf8"));
     const model = selectPage(source.documentElement as unknown as DomEl).model;
