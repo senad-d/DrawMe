@@ -3,7 +3,7 @@ import { attr, type DomEl } from "./dom";
 import { styleNum, type Point } from "./geometry";
 import { opacityAt, SVG_NS, svgInherited, svgPresentation, travelTerminals } from "./motion";
 import {
-  DEFAULT_TRAVEL_EASE, MOTION_COLOR, MOTION_CURVES, MOTION_RANGES,
+  DEFAULT_TRAVEL_EASE, MOTION_COLOR, MOTION_CURVES, MOTION_RANGES, POPS, SLIDES,
   type Ease, type LayerContext, type ScheduledStep, type Timeline, type TravelDot, type TravelLeg,
 } from "./motion-contract";
 
@@ -76,8 +76,8 @@ export function travelDots(tl: Timeline): TravelDot[] {
 }
 
 // Draw.io exports paths and affine transforms, not graph-coordinate waypoints.
-// Keep curves as curves. Each SMIL motion adds one displacement in root space,
-// so the browser measures each leg's exact arc length, including at a junction.
+// Keep curves as curves. Each SMIL motion adds one displacement in the dot's
+// own paint space, so the browser measures each leg's exact arc length.
 type Matrix = readonly [number, number, number, number, number, number];
 type Parented = DomEl & { parentNode: Parented | null };
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
@@ -267,14 +267,60 @@ function paintedRadius(path: DomEl, matrix: Matrix, c: LayerContext, edgeId: str
   return Math.min(10, Math.max(2, 2 * effective));
 }
 
+interface TransformWindow { start: number; end: number }
+
+function transformingGroups(c: LayerContext): Map<DomEl, TransformWindow[]> {
+  const groups = new Map<DomEl, TransformWindow[]>();
+  for (const { step, start, duration, stagger } of c.motion.timeline.steps) {
+    const scales = POPS.has(step.effect) && (step.scale ?? MOTION_RANGES.scale.default) < 1;
+    const slides = SLIDES.has(step.effect) && (step.distance ?? MOTION_RANGES.distance.default) > 0;
+    if (!scales && !slides) continue;
+    for (const [i, id] of (step.cells ?? []).entries()) {
+      const group = c.groups.get(id)!;
+      const begin = start + i * stagger;
+      const windows = groups.get(group) ?? [];
+      windows.push({ start: begin, end: begin + duration });
+      groups.set(group, windows);
+    }
+  }
+  return groups;
+}
+
+function* movingAncestors(group: DomEl, windows: Map<DomEl, TransformWindow[]>): Iterable<[DomEl, TransformWindow[]]> {
+  for (let node: Parented | null = group as Parented; node; node = node.parentNode) {
+    const transforms = windows.get(node);
+    if (transforms) yield [node, transforms];
+  }
+}
+
+function travelSpace(c: LayerContext, legs: TravelLeg[], windows: Map<DomEl, TransformWindow[]>): DomEl {
+  if (!windows.size) return c.root;
+  const start = legs[0].start, end = legs.at(-1)!.arrival;
+  for (const { edgeId } of legs) {
+    const edge = c.groups.get(edgeId)!;
+    for (const [ancestor, transforms] of movingAncestors(edge, windows)) {
+      if (legs.length === 1) return edge;
+      // A chain uses root-space paths and bridges. CSS can move those paths
+      // during travel, or override an authored transform even after settling.
+      if (transforms.some((window) => window.start < end && start < window.end)
+        || localMatrix(ancestor).some((value, i) => value !== IDENTITY[i])) {
+        throw new Error(`connector '${edgeId}' cannot carry a travel chain through moving cell '${attr(ancestor, "data-cell-id")}'; use independent travel or keep that group's coordinate space stationary`);
+      }
+    }
+  }
+  return c.root;
+}
+
 interface PaintedRoute { shaft: Shaft; startRadius: number; endRadius: number }
 
-function sceneRoutes(c: LayerContext, matrix: (element: DomEl) => Matrix): (id: string) => PaintedRoute {
-  const cache = new Map<string, PaintedRoute>();
-  return (id) => {
-    const previous = cache.get(id);
+function sceneRoutes(c: LayerContext, rootMatrix: (element: DomEl) => Matrix): (id: string, space: DomEl) => PaintedRoute {
+  const cache = new Map<DomEl, Map<string, PaintedRoute>>();
+  return (id, space) => {
+    const routes = cache.get(space) ?? new Map<string, PaintedRoute>();
+    const previous = routes.get(id);
     if (previous) return previous;
     const { shafts } = c.parts(id);
+    const matrix = space === c.root ? rootMatrix : sceneTransforms(space);
     try {
       const shaft = joinShafts(shafts.map((path) => sceneShaft(path, matrix(path))));
       if (!shaft.segments.some(({ points }) => points.some((point) => distance(shaft.start, point) > 0))) {
@@ -282,7 +328,8 @@ function sceneRoutes(c: LayerContext, matrix: (element: DomEl) => Matrix): (id: 
       }
       const first = shafts[0], last = shafts.at(-1)!;
       const route = { shaft, startRadius: paintedRadius(first, matrix(first), c, id), endRadius: paintedRadius(last, matrix(last), c, id) };
-      cache.set(id, route);
+      routes.set(id, route);
+      cache.set(space, routes);
       return route;
     } catch (error) {
       throw new Error(`connector '${id}' cannot carry a travelling dot: ${(error as Error).message}`, { cause: error });
@@ -456,26 +503,26 @@ function pulseEnvelope(pulses: Pulse[]): PulseSegment[] {
   return strongestSegments(pulseEnvelope(pulses.slice(0, mid)), pulseEnvelope(pulses.slice(mid)));
 }
 
-function pulseAnchor(c: LayerContext, placed: PlacedLeg, matrix: (element: DomEl) => Matrix): Point {
-  const parts = c.parts(placed.leg.edgeId);
-  const decor = placed.leg.reversed ? parts.sourceDecor[0] : parts.targetDecor[0];
-  if (!decor) return placed.place.to;
+function pulseAnchor(c: LayerContext, leg: TravelLeg, fallback: Point, matrix: (element: DomEl) => Matrix): Point {
+  const parts = c.parts(leg.edgeId);
+  const decor = leg.reversed ? parts.sourceDecor[0] : parts.targetDecor[0];
+  if (!decor) return fallback;
   // The tip of a closed draw.io arrow normally leads its path. Open or
   // unrecognized decorations fall back to the painted shaft terminal.
   const d = attr(decor, "d") ?? "";
-  if (!/[zZ]\s*$/.test(d)) return placed.place.to;
+  if (!/[zZ]\s*$/.test(d)) return fallback;
   const [move, x, y] = d.trimStart().match(PATH_TOKEN) ?? [];
-  if (move?.toUpperCase() !== "M" || !Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) return placed.place.to;
+  if (move?.toUpperCase() !== "M" || !Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) return fallback;
   return transform(matrix(decor), [Number(x), Number(y)]);
 }
 
-function queuePulse(c: LayerContext, placed: PlacedLeg, color: string, pulses: Map<string, Pulse[]>, matrix: (element: DomEl) => Matrix): void {
-  const { edgeId, arrival, pulseEnd } = placed.leg;
+function queuePulse(c: LayerContext, leg: TravelLeg, terminal: Point, color: string, pulses: Map<string, Pulse[]>, matrix: (element: DomEl) => Matrix): void {
+  const { edgeId, arrival, pulseEnd } = leg;
   if (pulseEnd <= arrival) return;
   const target = travelTerminals(c.motion.timeline.cells.get(edgeId)!).target!;
   const group = c.groups.get(target);
   if (!group) return;
-  const at = transform(inverse(matrix(group)), pulseAnchor(c, placed, matrix));
+  const at = transform(inverse(matrix(group)), pulseAnchor(c, leg, terminal, matrix));
   const entry = { at, color, start: arrival, end: pulseEnd };
   const list = pulses.get(target);
   if (list) list.push(entry);
@@ -517,16 +564,20 @@ export function applyTravel(c: LayerContext): void {
   if (!dots.length) return;
   const matrix = sceneTransforms(c.root);
   const routeFor = sceneRoutes(c, matrix);
-  const overlay = svgElement(c, "g", { "aria-hidden": "true", "pointer-events": "none" }, c.root);
+  const windows = transformingGroups(c);
+  const overlays = new Map<DomEl, Element>();
   const ring = ringColor(c.model);
   const pulses = new Map<string, Pulse[]>();
   for (const { color, legs } of dots) {
+    const space = travelSpace(c, legs, windows);
     const placed = legs.map((leg): PlacedLeg => {
-      const route = routeFor(leg.edgeId);
+      const route = routeFor(leg.edgeId, space);
       return { leg, route, place: placement(route.shaft, route, leg.reversed) };
     });
+    const overlay = overlays.get(space) ?? svgElement(c, "g", { "aria-hidden": "true", "pointer-events": "none" }, space);
+    overlays.set(space, overlay);
     renderDot(c, overlay, color, ring, placed);
-    for (const leg of placed) queuePulse(c, leg, color, pulses, matrix);
+    for (const { leg, place } of placed) queuePulse(c, leg, transform(matrix(space), place.to), color, pulses, matrix);
   }
   for (const [id, arrivals] of pulses) renderPulse(c, c.groups.get(id)!, arrivals);
   c.addCss("@media (prefers-reduced-motion: reduce) { [data-drawme-dot], [data-drawme-arrival] { display: none !important; } }");
