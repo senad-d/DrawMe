@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { crc32, deflateSync } from "node:zlib";
+import { Value } from "typebox/value";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { animateDiagram, type AnimateResult } from "../src/animate";
 import { applyLayout, convertMermaid, exportDiagram, openFile, resolveBinary, type ExportResult } from "../src/drawio";
@@ -46,7 +47,7 @@ function motion(overrides: Partial<AnimateResult> = {}): AnimateResult {
     output: join(cwd, "source.animated.svg"), source: input, saved: true, page: "Page-1", steps: 2,
     loop: true, sequenceMs: 200, durationMs: 1800, animatedCells: 1, drawnConnectors: 0,
     travellingDots: 0, connectorFlows: 0, storyboard: output, storyboardSha256: sha256(png),
-    storyboardFrames: 1, storyboardFramesTotal: 2, binary, ...overrides,
+    storyboardFrames: 1, storyboardFramesTotal: 2, pacingWarnings: [], binary, ...overrides,
   };
 }
 
@@ -120,6 +121,17 @@ describe("registered session tools", () => {
       expect(options.binary).toBeUndefined();
       expect(options).not.toHaveProperty("height");
     }
+  });
+
+  it("advertises the enhanced wire and forwards automatic authoring and reset timing", async () => {
+    const { parameters } = wired.tools.get("drawio_animate")!;
+    const steps = [{ effect: "travel", cells: ["e"], delay: -50, dots: 2, route: "independent", ease: "easeInOut" }];
+    expect(Value.Check(parameters, { input, loopFade: 0, steps })).toBe(true);
+    expect(Value.Check(parameters, { input, steps: [{ ...steps[0], ease: "custom" }] })).toBe(false);
+    expect(Value.Check(parameters, { input, steps: [{ effect: "scaleIn", cells: ["a"] }] })).toBe(false);
+    expect(Value.Check(parameters, { input, steps: [{ ...steps[0], dots: 2.5 }] })).toBe(false);
+    await tool("drawio_animate", { input, auto: true, loopFade: 0 });
+    expect(animateDiagram).toHaveBeenCalledWith(expect.objectContaining({ input, auto: true, loopFade: 0, steps: undefined }));
   });
 
   it("anchors validation and explanation reads and visibly labels an incomplete validation", async () => {
@@ -232,12 +244,33 @@ describe("review attachment receipts", () => {
     const sighted = await tool("drawio_animate", { input }, { model: vision });
     expect(sighted.content.map((block) => block.type)).toEqual(["text"]);
     expect(text(sighted)).toContain("2000");
-    expect(text(sighted)).toContain("visual batches");
+    expect(text(sighted)).toMatch(/1 frame\(s\).*2 candidate/);
     expect(sighted.details).toMatchObject({ storyboard: output, saved: true, imageAttached: false });
     const unsighted = await tool("drawio_animate", { input }, { model: textOnly });
     expect(unsighted.content.map((block) => block.type)).toEqual(["text"]);
     expect(text(unsighted)).toContain("cannot view images");
     expect(unsighted.details).toMatchObject({ storyboard: output, saved: true, imageAttached: false });
+  });
+
+  it("returns copyable generated steps and pacing advice in text, including without a board", async () => {
+    const generatedSteps = [{ effect: "fadeIn", cells: ["a"], duration: 200 }] as const;
+    const warning = { code: "entrance-duration", step: 1, actualMs: 200, message: "Step 1 (fadeIn): 200 ms; aim for 400–700 ms." } as const;
+    vi.mocked(animateDiagram).mockResolvedValue(motion({
+      storyboard: undefined, generatedSteps: generatedSteps.map((step) => ({ ...step, cells: [...step.cells] })), pacingWarnings: [warning],
+    }));
+    const result = await tool("drawio_animate", { input, auto: true, storyboard: false });
+    const receipt = text(result);
+    expect(receipt).toContain("Pacing advice");
+    expect(receipt).toContain(warning.message);
+    expect(JSON.parse(receipt.match(/```json\n(.*?)\n```/s)![1])).toEqual(generatedSteps);
+    expect(result.details).toMatchObject({ pacingWarnings: [warning], generatedSteps, imageAttached: false });
+  });
+
+  it("attaches a verified small storyboard and distinguishes playback-only positions from static review", async () => {
+    const result = await tool("drawio_animate", { input }, { model: vision });
+    expect(result.content[1]).toEqual({ type: "image", mimeType: "image/png", data: TINY_PNG });
+    expect(result.details).toMatchObject({ storyboardSha256: sha256(png), imageAttached: true });
+    expect(text(result)).toMatch(/playback-only.*SVG/);
   });
 });
 
@@ -271,7 +304,9 @@ describe("registered commands", () => {
     expect(step(older, 5)).not.toContain("one preview per page with `pageIndex`");
     expect(step(older, 9)).not.toContain("export each page with `pageIndex`");
     expect(step(capable, 5)).toContain("one preview per page with `pageIndex`");
-    expect(step(capable, 9)).toContain("export each page with `pageIndex` and a distinct `output`");
+    const final = step(capable, 9);
+    expect(final).toContain("export each page with `pageIndex` and a distinct `output`");
+    expect(final).toMatch(/`auto: true`.*explicit `steps`.*`input` alone.*up to 12.*mid-step.*playback-only/);
   });
 
   it("reports separately detected capabilities and actionable absence in the check command", async () => {
