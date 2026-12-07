@@ -16,6 +16,7 @@ export function cssText(doc: ReturnType<typeof parseXml>): string {
 }
 
 const reducedQuery = /@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g;
+const normalMotionQuery = /@media\s*\(\s*prefers-reduced-motion\s*:\s*no-preference\s*\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g;
 export const reducedCss = (css: string) => [...css.matchAll(reducedQuery)].map((match) => match[1]).join("\n");
 
 function rules(css: string) {
@@ -26,13 +27,10 @@ function property(body: string, name: string) {
   return body.split(";").map((decl) => decl.trim()).find((decl) => decl.startsWith(`${name}:`))?.slice(name.length + 1).trim();
 }
 
-/** Read emitted CSS keyframes, not the DrawMe schedule that generated them. */
-export function cellTrack(css: string, cell: string, name: string, descendant = "") {
-  const plain = css.replace(reducedQuery, "");
-  const selectors = [`g[data-cell-id="${cell}"]${descendant}`, `g[data-cell-id='${cell}']${descendant}`];
-  const rule = rules(plain).find(({ selector }) => selectors.includes(selector));
+function readTrack(css: string, selectors: string[], name: string, bindings = css) {
+  const rule = rules(bindings).find(({ selector, body }) => selectors.includes(selector) && property(body, "animation"));
   const animations = property(rule?.body ?? "", "animation") ?? "";
-  for (const [, track, body] of plain.matchAll(/@keyframes\s+([^\s{]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)) {
+  for (const [, track, body] of css.matchAll(/@keyframes\s+([^\s{]+)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g)) {
     const animation = animations.split(",").find((candidate) => candidate.trim().split(/\s+/).includes(track));
     if (!animation) continue;
     const duration = /(?:^|\s)([\d.]+)(ms|s)(?=\s|$)/.exec(animation);
@@ -48,7 +46,35 @@ export function cellTrack(css: string, cell: string, name: string, descendant = 
     });
     if (points.length) return { points, ms, infinite: /\binfinite\b/.test(animation) };
   }
-  throw new Error(`Missing SVG ${name} animation for ${cell}${descendant}`);
+  throw new Error(`Missing SVG ${name} animation for ${selectors.join(" or ")}`);
+}
+
+/** Read emitted CSS keyframes, not the DrawMe schedule that generated them. */
+export function cellTrack(css: string, cell: string, name: string, descendant = "") {
+  const selectors = [`g[data-cell-id="${cell}"]${descendant}`, `g[data-cell-id='${cell}']${descendant}`];
+  return readTrack(css.replace(reducedQuery, ""), selectors, name);
+}
+
+export function shaftRevealTracks(svg: ReturnType<typeof parseXml>, css: string, connector: string) {
+  const group = elements(svg, "g").find((el) => el.getAttribute("data-cell-id") === connector);
+  if (!group) throw new Error(`Missing rendered connector ${connector}`);
+  const shafts = elements(group, "path").filter((path) =>
+    path.getAttribute("fill") === "none" && path.hasAttribute("stroke") && path.getAttribute("stroke") !== "none");
+  expect(shafts.length, `${connector} has a painted shaft`).toBeGreaterThan(0);
+  const normal = [...css.matchAll(normalMotionQuery)].map((match) => match[1]).join("\n");
+  return shafts.map((shaft) => {
+    const maskId = /^url\(#([^\s)]+)\)$/.exec(shaft.getAttribute("mask") ?? "")?.[1];
+    const mask = elements(svg, "mask").find((el) => el.getAttribute("id") === maskId);
+    if (!mask) throw new Error(`Missing reveal mask for ${connector}'s painted shaft`);
+    const brush = elements(mask, "path").find((el) => el.hasAttribute("data-drawme-reveal-track"));
+    const selector = `[data-drawme-reveal-track="${brush?.getAttribute("data-drawme-reveal-track")}"]`;
+    const progress = "--drawme-connector-reveal";
+    expect(brush?.getAttribute("style"), `${connector} mask uses the reveal progress`).toContain(`var(${progress})`);
+    const reduced = rules(css.replace(normalMotionQuery, "")).filter((rule) => rule.selector === selector);
+    const fallback = reduced.map(({ body }) => property(body, progress)).filter((value) => value !== undefined).at(-1);
+    const reducedAnimation = reduced.map(({ body }) => property(body, "animation")).filter((value) => value !== undefined).at(-1);
+    return { ...readTrack(css, [selector], progress, normal), fallback, reducedAnimation };
+  });
 }
 
 export function cellReduced(css: string, cell: string, name: string, descendant = "") {

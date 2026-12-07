@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { DomEl } from "../src/dom";
 import { analyzeStoredMotion, compileMotion, motionCells, parseMotionSpec, selectPage, type MotionSpec } from "../src/motion";
 import { AUTOMATIC_CORRECTION_LIMIT } from "../src/workflow";
-import { cellReduced, cellTrack, cssText, elements, parseXml, reducedCss, storedMotion } from "./motion-artifacts";
+import { cellReduced, cellTrack, cssText, elements, parseXml, reducedCss, shaftRevealTracks, storedMotion } from "./motion-artifacts";
 
 function cellsById(doc: ReturnType<typeof parseXml>) {
   return new Map(Array.from(doc.getElementsByTagName("mxCell")).map((cell) => [cell.getAttribute("id"), cell]));
@@ -191,6 +191,19 @@ function authoredOverlap(anchors: ScheduleAnchor[], focus?: { connector: string;
   throw new Error("Stored motion never starts an offset entrance inside a connector draw");
 }
 
+function expectHeldShaft(points: ReturnType<typeof shaftRevealTracks>[number]["points"], id: string, holdStart: number, reset: number) {
+  const atHold = points.findLastIndex((point) => point.ms <= holdStart + 0.01);
+  expect(points[atHold]?.value, `${id} shaft is fully drawn at the start of the hold`).toBe("1");
+  const beforeReset = points.findLastIndex((point) => point.ms <= reset + 0.01);
+  for (const point of points.slice(atHold, beforeReset + 1)) {
+    expect(point.value, `${id} shaft remains fully drawn before reset`).toBe("1");
+  }
+  const last = points[beforeReset], next = points[beforeReset + 1];
+  if (next && next.value !== "1" && last.ms < reset - 0.01) {
+    expect(last.ease, `${id} shaft does not retract during the hold`).toBe("step-end");
+  }
+}
+
 describe("enhanced motion showcases", () => {
   it.each(showcases)("ships the same editable source inside both native artifacts: $path", ({ path }) => {
     const source = parseXml(readFileSync(resolve(`${path}.drawio`), "utf8"));
@@ -240,9 +253,24 @@ describe("enhanced motion showcases", () => {
     expect(entryTrack).toMatchObject({ ms: compiled.durationMs, infinite: true });
     const start = entryTrack.points.find((point, i, points) => point.value === "0" && Number(points[i + 1]?.value) > 0);
     expect(start?.ms).toBeCloseTo(entry.start, 1);
-    expect(start!.ms).toBeGreaterThan(draw.start);
-    expect(start!.ms).toBeLessThan(draw.end);
     const reset = compiled.durationMs - timeline.fadeMs;
+    const drawn = new Set(steps.filter((step) => step.effect === "drawIn").flatMap((step) => step.cells ?? []));
+    for (const id of drawn) {
+      for (const track of shaftRevealTracks(svg, styles, id)) {
+        expect(track, `${id} shaft timing and reduced fallback`).toMatchObject({ ms: compiled.durationMs, infinite: true, fallback: "1" });
+        expect(track.reducedAnimation ?? "none", `${id} shaft is static in reduced motion`).toMatch(/^none(?:\s*!important)?$/);
+        expectHeldShaft(track.points, id, compiled.sequenceMs, reset);
+        if (id !== draw.id) continue;
+        const from = track.points.findIndex((point, i, points) => point.value === "0" && points[i + 1]?.value === "1");
+        expect(from, `${id} has a rendered 0→1 reveal interval`).toBeGreaterThanOrEqual(0);
+        const renderedStart = track.points[from], renderedEnd = track.points[from + 1];
+        expect(start!.ms, `entrance begins after ${id} starts drawing`).toBeGreaterThan(renderedStart.ms);
+        expect(start!.ms, `entrance begins before ${id} finishes drawing`).toBeLessThan(renderedEnd.ms);
+        expect(renderedStart.ms, `${id} shaft starts drawing at the authored time`).toBeCloseTo(draw.start, 1);
+        expect(renderedEnd.ms, `${id} shaft finishes drawing at the authored time`).toBeCloseTo(draw.end, 1);
+        expect(renderedStart.ease ?? "linear", `${id} shaft interpolates rather than stepping`).toMatch(/^(?:linear$|cubic-bezier\()/);
+      }
+    }
     const graph = cellsById(source);
     const groupIds = new Set(elements(svg, "g").map((group) => group.getAttribute("data-cell-id")));
     for (const id of compiled.targetCellIds) expect(groupIds.has(id), id).toBe(true);
@@ -255,7 +283,6 @@ describe("enhanced motion showcases", () => {
       expect(cellReduced(styles, id, "opacity"), `${id} is fully visible in reduced motion`).toMatch(/^1\s*!important$/);
     }
     expect(entryTrack.points.at(-1)?.value).toBe("0");
-    expect(elements(svg, "mask").length).toBeGreaterThan(0);
     expect(elements(svg, "animateMotion").length).toBeGreaterThan(0);
     expect(reducedCss(styles)).toMatch(/animation:\s*none\s*!important/);
     expect(reducedCss(styles)).toMatch(/display:\s*none\s*!important/);
