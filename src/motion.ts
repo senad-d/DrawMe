@@ -6,7 +6,7 @@
  * dots travelling along connectors. The same timeline yields storyboard frames
  * so the motion can be reviewed as static images.
  */
-import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
+import { DOMParser, XMLSerializer, type Element } from "@xmldom/xmldom";
 import { verifyFlowGroups } from "./animation";
 import { type DomEl, attr, childrenByTag, elemChildren, firstByTag, graphModel } from "./dom";
 import { collectCellsWithIds, isEdgeLabel, isVisible, styleNum } from "./geometry";
@@ -1150,11 +1150,11 @@ class EnhancedTrack {
   }
 }
 
-function enhanceTransforms(events: CellEvent[]): Map<string, EnhancedTrack> {
+function enhanceTransforms(events: CellEvent[], effects: ReadonlySet<MotionEffect>): Map<string, EnhancedTrack> {
   const tracks = new Map<string, EnhancedTrack>();
   for (const { id, start, end, scheduled: { step } } of events) {
     const entrance = ENTRANCES.has(step.effect);
-    if (POPS.has(step.effect) || SLIDES.has(step.effect)) {
+    if (effects.has(step.effect)) {
       const offset = stepTransform(step, entrance);
       const track = tracks.get(id) ?? new EnhancedTrack(IDENTITY);
       const ease = step.ease ?? (step.effect === "popIn" ? "back" : opacityEase(step.effect));
@@ -1174,10 +1174,15 @@ function stepTransform(step: MotionStep, entrance: boolean): string {
   return transformValue(dx, dy, 1);
 }
 
+function popSelector(id: string): string {
+  return `g[data-drawme-pop-for=${cssString(id)}]`;
+}
+
 function enhancedTrackCss(timeline: Timeline, events: CellEvent[], series: Map<string, OpacitySeries>): string {
   const rules: string[] = [];
   const reduced: string[] = [];
-  const transforms = enhanceTransforms(events);
+  const slides = enhanceTransforms(events, SLIDES);
+  const pops = enhanceTransforms(events, POPS);
   const iteration = timeline.loop ? "infinite" : "1";
   let counter = 0;
   for (const [id, opacity] of series) {
@@ -1190,6 +1195,13 @@ function enhancedTrackCss(timeline: Timeline, events: CellEvent[], series: Map<s
       names.push(`${name} ${timeline.durationMs}ms linear 0ms ${iteration} normal both`);
       finals.push(`${property}: ${final} !important;`);
     };
+    const emit = (selector: string, extra = "") => {
+      if (!names.length) return;
+      rules.push(`${selector} { animation: ${names.join(", ")};${extra} }`);
+      reduced.push(`  ${selector} { animation: none !important; ${finals.join(" ")} }`);
+      names.length = 0;
+      finals.length = 0;
+    };
     if (opacity.changes.length) {
       const base = opacity.paintBase(authoredOpacity(timeline.cells.get(id)!.style));
       const track = new EnhancedTrack(opacity.initial / base);
@@ -1200,17 +1212,16 @@ function enhancedTrackCss(timeline: Timeline, events: CellEvent[], series: Map<s
       track.finish(timeline);
       animate("opacity", track, opacity.final / base);
     }
-    const transform = transforms.get(id);
-    if (transform) {
+    const animateTransform = (track: EnhancedTrack | undefined) => {
+      if (!track) return;
       const hidden = opacity.final === 0 ? "start" : "tween";
-      transform.finish(timeline, opacity.initial === 0 ? "end" : hidden);
-      animate("transform", transform, IDENTITY);
-    }
-    if (names.length === 0) continue;
-    const selector = groupSelector(id);
-    const box = transform ? " transform-box: fill-box; transform-origin: center;" : "";
-    rules.push(`${selector} { animation: ${names.join(", ")};${box} }`);
-    reduced.push(`  ${selector} { animation: none !important; ${finals.join(" ")} }`);
+      track.finish(timeline, opacity.initial === 0 ? "end" : hidden);
+      animate("transform", track, IDENTITY);
+    };
+    animateTransform(slides.get(id));
+    emit(groupSelector(id));
+    animateTransform(pops.get(id));
+    emit(popSelector(id), " transform-box: fill-box; transform-origin: center;");
   }
   if (reduced.length > 0) rules.push(`@media (prefers-reduced-motion: reduce) {\n${reduced.join("\n")}\n}`);
   return rules.join("\n");
@@ -1418,6 +1429,56 @@ function* ownedPaint(group: DomEl, skipHidden = true): Iterable<DomEl> {
   }
 }
 
+function popPaintRuns(group: DomEl): DomEl[][] {
+  const excluded = (node: DomEl) => attr(node, "data-cell-id") !== null
+    || NON_PAINT.has(node.tagName ?? "") || LABEL_TAGS.has(node.tagName ?? "");
+  const mixed = new WeakMap<DomEl, boolean>();
+  const containsExclusions = (node: DomEl): boolean => {
+    const cached = mixed.get(node);
+    if (cached !== undefined) return cached;
+    const result = excluded(node) || elemChildren(node).some(containsExclusions);
+    mixed.set(node, result);
+    return result;
+  };
+  const runs: DomEl[][] = [];
+  const visit = (parent: DomEl) => {
+    let run: DomEl[] | undefined;
+    for (const child of elemChildren(parent)) {
+      if (containsExclusions(child)) {
+        run = undefined;
+        if (!excluded(child)) visit(child);
+      } else {
+        if (!run) {
+          run = [];
+          runs.push(run);
+        }
+        run.push(child);
+      }
+    }
+  };
+  visit(group);
+  return runs;
+}
+
+function preparePopPaint(doc: XmlDocument, timeline: Timeline, groups: Map<string, DomEl>): void {
+  const ids = new Set<string>();
+  for (const { step } of timeline.steps) {
+    if (POPS.has(step.effect)) for (const id of step.cells ?? []) ids.add(id);
+  }
+  for (const id of ids) {
+    const group = groups.get(id)!;
+    // The whole cell still fades/slides. Only its paint scales: a draw.io
+    // foreignObject label can span the viewBox and would displace that pivot.
+    for (const run of popPaintRuns(group)) {
+      const wrapper = doc.createElementNS(SVG_NS, "g");
+      wrapper.setAttribute("data-drawme-pop-for", id); // NOSONAR: xmldom XML nodes do not have dataset.
+      const first = run[0] as unknown as Element;
+      first.parentNode!.insertBefore(wrapper, first);
+      for (const element of run) wrapper.appendChild(element as unknown as Element);
+    }
+  }
+}
+
 const PAINT_ALPHA = ["fill-opacity", "stroke-opacity", "opacity"] as const;
 
 /** A dim value above the authored alpha needs brighter base paint, not a clamped CSS opacity > 1. */
@@ -1621,7 +1682,10 @@ export function injectMotion(
   }
   verifyFlowGroups(flowEdgeIds, groups);
   if (version === 1) injectLegacy(doc, groups, motion);
-  else normalizeEnhancedPaint(motion, groups);
+  else {
+    normalizeEnhancedPaint(motion, groups);
+    preparePopPaint(doc, motion.timeline, groups);
+  }
   const flow = reducedFlows(flowEdgeIds, groups, version);
   const defs = svgDefs(doc, root);
   const css = [motion.css + flow];

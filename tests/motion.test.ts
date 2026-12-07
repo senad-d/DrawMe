@@ -550,6 +550,33 @@ describe("motion SVG injection", () => {
     expect(Number(altered.getAttribute("stroke-opacity"))).toBeCloseTo(0.64);
   });
 
+  it("centers enhanced pop on the rendered paint, leaving viewport-size labels out of the scale box", () => {
+    // Native draw.io wraps the painted rect and HTML label separately. The
+    // label's foreignObject spans the viewport even though its text does not.
+    const svg = SVG.replace('<g data-cell-id="a"><g><rect x="40" y="40" width="80" height="40"/></g></g>', `
+      <g data-cell-id="a"><g transform="translate(0.5,0.5)">
+        <rect id="paint" x="40" y="40" width="80" height="40"/>
+      </g><g><switch id="label"><foreignObject width="100%" height="100%"/>
+        <text x="80" y="60">A</text></switch></g></g>`);
+    const steps: MotionStep[] = [
+      { effect: "popOut", cells: ["a"], ease: "linear" },
+      { effect: "slideIn", cells: ["a"] },
+    ];
+    const enhanced = compile({ loop: false, steps }, 2).compiled!;
+    const rendered = injectMotion(svg, enhanced);
+    const doc = new DOMParser().parseFromString(rendered, "image/svg+xml");
+    const paint = doc.getElementById("paint")!;
+    const pivot = paint.parentNode?.parentNode;
+    const label = doc.getElementById("label")!;
+    expect(pivot).toMatchObject({ nodeType: 1 });
+    expect(walkElements(pivot as unknown as DomEl).map((el) => el.tagName)).toEqual(["g", "g", "rect"]);
+    expect(pivot).toHaveProperty("parentNode", label.parentNode?.parentNode);
+    expect(rendered).toMatch(/g\[data-drawme-pop-for="a"\] \{ animation: [^;]+; transform-box: fill-box; transform-origin: center; \}/);
+    expect(rendered).toMatch(/g\[data-cell-id="a"\] \{ animation: [^;]+; \}/);
+    const original = compile({ steps: [{ effect: "popIn", cells: ["a"] }] }).compiled!;
+    expect(injectMotion(svg, original)).not.toContain("data-drawme-pop-for");
+  });
+
   it("refuses an SVG that lacks an animated cell", () => {
     const motion = compile({ steps: [{ effect: "fadeIn", cells: ["a"] }] }).compiled!;
     expect(() => injectMotion(SVG.replace('data-cell-id="a"', 'data-cell-id="z"'), motion)).toThrow(
