@@ -317,15 +317,18 @@ function labelPaint(parts: DomEl[], edge: Element): Set<DomEl> {
   }));
 }
 
-/** Draw.io's oval marker is an ellipse, not one of the shared path decorations. */
+const ELLIPSE_MARKERS = new Set(["oval", "sysMLPackCont"]);
+
+/** Draw.io paints source markers before target markers; SysML containment is a path and an ellipse. */
 function decorations(edge: DomEl, parts: EdgeParts, style: string): [DomEl[], DomEl[]] {
-  const start = styleValue(style, "startArrow");
-  const end = styleValue(style, "endArrow");
-  if (start !== "oval" && end !== "oval") return [parts.sourceDecor, parts.targetDecor];
+  const start = styleValue(style, "startArrow") ?? "none";
+  const end = styleValue(style, "endArrow") ?? "";
+  if (!ELLIPSE_MARKERS.has(start) && !ELLIPSE_MARKERS.has(end)) return [parts.sourceDecor, parts.targetDecor];
   const known = new Set([...parts.sourceDecor, ...parts.targetDecor]);
   const markers = walkElements(edge).filter((part) => known.has(part) || (part.tagName === "ellipse"
     && attr(part, "pointer-events") === "all" && isOwned(part, edge)));
-  const sourceCount = start && start !== "none" ? 1 : 0;
+  let sourceCount = start === "none" ? 0 : 1;
+  if (start === "sysMLPackCont") sourceCount = 2;
   return [markers.slice(0, sourceCount), markers.slice(sourceCount)];
 }
 

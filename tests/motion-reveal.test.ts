@@ -35,15 +35,15 @@ const NATIVE = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="300"
   </g>
 </svg>`;
 
-function compile(spec: MotionSpec, version: MotionVersion = 2) {
-  const model = new DOMParser().parseFromString(PAGE, "text/xml").documentElement as unknown as DomEl;
+function compile(spec: MotionSpec, version: MotionVersion = 2, page = PAGE) {
+  const model = new DOMParser().parseFromString(page, "text/xml").documentElement as unknown as DomEl;
   const { compiled, errors } = compileMotion(spec, motionCells(model), undefined, version);
   expect(errors).toEqual([]);
   return { compiled: compiled!, model };
 }
 
-function render(spec: MotionSpec, svg = NATIVE) {
-  const { compiled, model } = compile(spec);
+function render(spec: MotionSpec, svg = NATIVE, page = PAGE) {
+  const { compiled, model } = compile(spec, 2, page);
   const animated = injectMotion(svg, compiled, ["flow"], { model, layers: [applyReveal] });
   assertStandaloneImages(animated);
   return new DOMParser().parseFromString(animated, "image/svg+xml");
@@ -106,6 +106,25 @@ describe("enhanced connector masks", () => {
     const threshold = opacityStyle(label)?.match(/ - ([\d.]+)\) \* 5\)/)?.[1];
     expect(Number(threshold)).toBeCloseTo(0.31);
     expect(opacityStyle(svg.getElementById("extra")!)).toContain("- 0.65) * 5)");
+  });
+
+  it("gives the crosshair and ellipse of each SysML containment marker the same terminal reveal", () => {
+    const page = PAGE.replace("startArrow=oval;", "startArrow=sysMLPackCont;endArrow=sysMLPackCont;");
+    // Native draw.io paints each SysML containment marker as a path followed by an ellipse.
+    const paint = 'fill="none" stroke="#1d4ed8" stroke-width="4" pointer-events="all"';
+    const svg = NATIVE.replace(/<ellipse id="source"[^>]+\/>\s*<path id="target"[^>]+\/>/, `
+      <path id="source-cross" d="M 140 20 L 140 40" ${paint}/><ellipse id="source-ring" cx="140" cy="30" rx="7.5" ry="7.5" ${paint}/>
+      <path id="target-cross" d="M 620 40 L 620 20" ${paint}/><ellipse id="target-ring" cx="620" cy="30" rx="7.5" ry="7.5" ${paint}/>`);
+    const animated = render({ loop: false, steps: [drawTo("flow"), { ...erase, cells: ["flow"] }] }, svg, page);
+    const brush = animated.getElementsByTagName("mask")[0].getElementsByTagName("path")[0];
+    const track = brush.getAttribute("data-drawme-reveal-track");
+    for (const [terminal, ramp] of [["source", "- 0) * 20)"], ["target", "- 0.9) * 10)"]]) {
+      for (const part of ["cross", "ring"]) {
+        const marker = animated.getElementById(`${terminal}-${part}`)!;
+        expect(opacityStyle(marker)).toContain(ramp);
+        expect((marker.parentNode as Element).getAttribute("data-drawme-reveal-track")).toBe(track);
+      }
+    }
   });
 
   it("hides a detached label when a later opacity exit hides its connector", () => {
