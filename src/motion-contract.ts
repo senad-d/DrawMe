@@ -109,6 +109,8 @@ export interface MotionCell {
   parent: string | null;
   /** Includes authored visibility inherited from non-animatable layers. */
   visible?: boolean;
+  /** Immutable effective hiding by a non-animatable opacity-zero layer (enhanced only). */
+  transparentLayerAncestor?: boolean;
   source?: string | null;
   target?: string | null;
 }

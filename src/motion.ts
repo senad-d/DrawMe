@@ -9,7 +9,7 @@
 import { DOMParser, XMLSerializer, type Element } from "@xmldom/xmldom";
 import { verifyFlowGroups } from "./animation";
 import { type DomEl, attr, childrenByTag, elemChildren, firstByTag, graphModel } from "./dom";
-import { collectCellsWithIds, isEdgeLabel, isVisible, styleNum } from "./geometry";
+import { type ById, collectCellsWithIds, isEdgeLabel, isVisible, styleNum } from "./geometry";
 import {
   DEFAULT_ACCENT, DEFAULT_DARK_ACCENT, DEFAULT_DIRECTION, DEFAULT_DURATION, DEFAULT_HOLD_MS,
   EDGE_ONLY, ENHANCED_NUMERIC_OPTIONS, ENTRANCES, EXITS, LEGACY_MOTION_EFFECTS, LEGACY_NUMERIC_OPTIONS,
@@ -101,16 +101,43 @@ export function groupSelector(id: string): string {
   return `g[data-cell-id=${cssString(id)}]`;
 }
 
+function motionCellKind(cell: DomEl): MotionCell["kind"] | null {
+  if (cell.getAttribute("vertex") === "1") return "vertex";
+  if (cell.getAttribute("edge") === "1") return "edge";
+  return null;
+}
+
+function transparentLayerAncestry(ids: ById): Map<string, boolean> {
+  const hidden = new Map<string, boolean>();
+  for (const [id, cell] of ids) {
+    if (!motionCellKind(cell) && authoredOpacity(attr(cell, "style")) === 0) hidden.set(id, true);
+  }
+  if (!hidden.size) return hidden;
+  for (const id of ids.keys()) {
+    const path = new Set<string>();
+    let next: string | null = id;
+    while (next && !hidden.has(next) && !path.has(next)) {
+      const cell = ids.get(next);
+      if (!cell) break;
+      path.add(next);
+      next = attr(cell, "parent");
+    }
+    const blocked = next !== null && hidden.get(next) === true;
+    for (const visited of path) hidden.set(visited, blocked);
+  }
+  return hidden;
+}
+
 /** Cells of one page model, keyed by id (wrapper ids resolved, DOM untouched). */
 export function motionCells(model: DomEl): Map<string, MotionCell> {
   const { ids } = collectCellsWithIds(firstByTag(model, "root"));
+  const hidden = transparentLayerAncestry(ids);
   const result = new Map<string, MotionCell>();
   for (const [id, cell] of ids) {
-    let kind: MotionCell["kind"] | null = null;
-    if (cell.getAttribute("vertex") === "1") kind = "vertex";
-    else if (cell.getAttribute("edge") === "1") kind = "edge";
+    const kind = motionCellKind(cell);
     if (kind) result.set(id, {
       kind, style: attr(cell, "style") ?? "", parent: attr(cell, "parent"), visible: isVisible(cell, ids),
+      ...(hidden.get(id) && { transparentLayerAncestor: true }),
       ...(kind === "edge" && { source: attr(cell, "source"), target: attr(cell, "target") }),
     });
   }
@@ -661,6 +688,10 @@ class OpacitySeries {
     const nextHidden = this.hiddenStarts[upperBound(this.hiddenStarts, (time) => time <= start)];
     if (nextHidden < end) return false;
     const i = upperBound(this.changes, (change) => change.start < start) - 1;
+    // Erase's opacity jump completes the preceding effect. Include that hide,
+    // but do not use a simultaneous entrance to open an otherwise hidden parent.
+    const boundary = this.changes[i + 1];
+    if (boundary?.start === start && boundary.end === start && boundary.to === 0) return false;
     const change = this.changes[i];
     if (!change) return this.initial > 0;
     // All supported opacity curves are monotone between their endpoints.
@@ -685,7 +716,7 @@ const timelineOpacity = new WeakMap<Timeline, Map<string, OpacitySeries>>();
 /** Intrinsic opacity; callers rendering a cell separately also sample its ancestors. */
 export function opacityAt(timeline: Timeline, id: string, time: number): number {
   const cell = timeline.cells.get(id);
-  if (cell?.visible === false) return 0;
+  if (cell?.visible === false || (timeline.version === 2 && cell?.transparentLayerAncestor)) return 0;
   const series = timelineOpacity.get(timeline)?.get(id);
   if (!series) return authoredOpacity(cell?.style ?? null);
   const fadeStart = loopFadeStart(timeline);
@@ -1037,6 +1068,7 @@ function enhancedStates(events: CellEvent[], cells: Map<string, MotionCell>, add
 }
 
 function visibleAncestors(event: CellEvent, cells: Map<string, MotionCell>, states: Map<string, EnhancedCell>): boolean {
+  if (cells.get(event.id)?.transparentLayerAncestor) return false;
   const seen = new Set([event.id]);
   for (let id = cells.get(event.id)?.parent; id && !seen.has(id); id = cells.get(id)?.parent) {
     seen.add(id);
@@ -1174,8 +1206,8 @@ function stepTransform(step: MotionStep, entrance: boolean): string {
   return transformValue(dx, dy, 1);
 }
 
-function popSelector(id: string): string {
-  return `g[data-drawme-pop-for=${cssString(id)}]`;
+function popSelector(id: string, tag: "g" | "div"): string {
+  return `${tag}[data-drawme-pop-for=${cssString(id)}]`;
 }
 
 function enhancedTrackCss(timeline: Timeline, events: CellEvent[], series: Map<string, OpacitySeries>): string {
@@ -1195,10 +1227,12 @@ function enhancedTrackCss(timeline: Timeline, events: CellEvent[], series: Map<s
       names.push(`${name} ${timeline.durationMs}ms linear 0ms ${iteration} normal both`);
       finals.push(`${property}: ${final} !important;`);
     };
-    const emit = (selector: string, extra = "") => {
+    const emit = (...targets: [selector: string, extra?: string][]) => {
       if (!names.length) return;
-      rules.push(`${selector} { animation: ${names.join(", ")};${extra} }`);
-      reduced.push(`  ${selector} { animation: none !important; ${finals.join(" ")} }`);
+      for (const [selector, extra = ""] of targets) {
+        rules.push(`${selector} { animation: ${names.join(", ")};${extra} }`);
+        reduced.push(`  ${selector} { animation: none !important; ${finals.join(" ")} }`);
+      }
       names.length = 0;
       finals.length = 0;
     };
@@ -1219,9 +1253,10 @@ function enhancedTrackCss(timeline: Timeline, events: CellEvent[], series: Map<s
       animate("transform", track, IDENTITY);
     };
     animateTransform(slides.get(id));
-    emit(groupSelector(id));
+    emit([groupSelector(id)]);
     animateTransform(pops.get(id));
-    emit(popSelector(id), " transform-box: fill-box; transform-origin: center;");
+    emit([popSelector(id, "g"), " transform-box: fill-box; transform-origin: center;"],
+      [popSelector(id, "div"), " transform-box: border-box; transform-origin: center;"]);
   }
   if (reduced.length > 0) rules.push(`@media (prefers-reduced-motion: reduce) {\n${reduced.join("\n")}\n}`);
   return rules.join("\n");
@@ -1460,6 +1495,46 @@ function popPaintRuns(group: DomEl): DomEl[][] {
   return runs;
 }
 
+const SHAPE_PAINT = new Set(["rect", "circle", "ellipse", "path", "polygon", "polyline", "line"]);
+
+function isPopShape(element: DomEl, group: DomEl): boolean {
+  if (element.tagName === "image" || element.tagName === "use") return true;
+  if (!SHAPE_PAINT.has(element.tagName ?? "")) return false;
+  const fill = svgInherited(element, group, "fill") ?? "black";
+  return hasPaintedStroke(element, group)
+    || (element.tagName !== "line" && paintedColor(fill, svgInherited(element, group, "fill-opacity")));
+}
+
+function markPopPaint(element: DomEl | Element, id: string): void {
+  element.setAttribute("data-drawme-pop-for", id); // NOSONAR: xmldom XML nodes do not have dataset.
+}
+
+function wrapPopPaint(doc: XmlDocument, id: string, run: DomEl[]): void {
+  const wrapper = doc.createElementNS(SVG_NS, "g");
+  markPopPaint(wrapper, id);
+  const first = run[0] as unknown as Element;
+  first.parentNode!.insertBefore(wrapper, first);
+  for (const element of run) wrapper.appendChild(element as unknown as Element);
+}
+
+function popLabelPaint(doc: XmlDocument, id: string, label: DomEl): void {
+  const html = label.tagName === "foreignObject" ? label : firstByTag(label, "foreignObject");
+  const positioner = html && firstByTag(html, "div");
+  const box = positioner && firstByTag(positioner, "div");
+  if (!box) {
+    wrapPopPaint(doc, id, [label]);
+    return;
+  }
+  // Native draw.io's outer flex box positions the label within a page-size
+  // foreignObject. Scale the inner box (which also paints the label background).
+  markPopPaint(box, id);
+  if (label !== html) {
+    for (const alternative of elemChildren(label)) {
+      if (alternative !== html) wrapPopPaint(doc, id, [alternative]);
+    }
+  }
+}
+
 function preparePopPaint(doc: XmlDocument, timeline: Timeline, groups: Map<string, DomEl>): void {
   const ids = new Set<string>();
   for (const { step } of timeline.steps) {
@@ -1467,15 +1542,15 @@ function preparePopPaint(doc: XmlDocument, timeline: Timeline, groups: Map<strin
   }
   for (const id of ids) {
     const group = groups.get(id)!;
-    // The whole cell still fades/slides. Only its paint scales: a draw.io
-    // foreignObject label can span the viewBox and would displace that pivot.
-    for (const run of popPaintRuns(group)) {
-      const wrapper = doc.createElementNS(SVG_NS, "g");
-      wrapper.setAttribute("data-drawme-pop-for", id); // NOSONAR: xmldom XML nodes do not have dataset.
-      const first = run[0] as unknown as Element;
-      first.parentNode!.insertBefore(wrapper, first);
-      for (const element of run) wrapper.appendChild(element as unknown as Element);
+    const paint = [...ownedPaint(group)];
+    const labels = paint.filter((element) => LABEL_TAGS.has(element.tagName ?? ""));
+    // Shape labels must not contribute to the pivot. If the label is itself
+    // the only painted art, put the pop on that label instead of its hit area.
+    if (!labels.length || paint.some((element) => isPopShape(element, group))) {
+      for (const run of popPaintRuns(group)) wrapPopPaint(doc, id, run);
+      continue;
     }
+    for (const label of labels) popLabelPaint(doc, id, label);
   }
 }
 
@@ -1534,29 +1609,39 @@ function isHiddenPaint(element: DomEl): boolean {
     || (opacity !== null && Number.parseFloat(opacity) === 0);
 }
 
+function hasPaintedStroke(element: DomEl, group: DomEl): boolean {
+  const width = svgInherited(element, group, "stroke-width");
+  return (width === null || Number.parseFloat(width) !== 0)
+    && paintedColor(svgInherited(element, group, "stroke"), svgInherited(element, group, "stroke-opacity"));
+}
+
+const ELLIPSE_MARKERS = new Set(["oval", "sysMLPackCont"]);
+
 function renderedEdgeParts(edge: MotionCell, group: DomEl, labels: DomEl[]): EdgeParts {
   const shafts: DomEl[] = [];
   const decor: DomEl[] = [];
+  const startArrow = styleValue(edge.style, "startArrow") ?? "none";
+  const endArrow = styleValue(edge.style, "endArrow") ?? "";
+  const elliptical = ELLIPSE_MARKERS.has(startArrow) || ELLIPSE_MARKERS.has(endArrow);
   for (const element of ownedPaint(group)) {
     if (LABEL_TAGS.has(element.tagName ?? "")) {
       labels.push(element);
       continue;
     }
-    if (element.tagName !== "path" || !attr(element, "d")) continue;
+    const path = element.tagName === "path" && Boolean(attr(element, "d"));
+    const marker = attr(element, "pointer-events") === "all";
+    if (!path && !(elliptical && marker && element.tagName === "ellipse")) continue;
     const fill = svgInherited(element, group, "fill") ?? "black";
-    const hasFill = paintedColor(fill, svgInherited(element, group, "fill-opacity"));
-    const width = svgInherited(element, group, "stroke-width");
-    const hasStroke = (width === null || Number.parseFloat(width) !== 0)
-      && paintedColor(svgInherited(element, group, "stroke"), svgInherited(element, group, "stroke-opacity"));
+    const hasStroke = hasPaintedStroke(element, group);
     // Draw.io marks its unfilled open-arrow markers as pointer-events=all,
     // unlike the painted shaft (stroke) and transparent interaction path.
-    if (hasStroke && fill === "none" && attr(element, "pointer-events") !== "all") shafts.push(element);
-    else if (hasFill || hasStroke) decor.push(element);
+    if (path && hasStroke && fill === "none" && !marker) shafts.push(element);
+    else if (hasStroke || paintedColor(fill, svgInherited(element, group, "fill-opacity"))) decor.push(element);
   }
-  const startArrow = styleValue(edge.style, "startArrow");
-  const hasStart = Boolean(startArrow && startArrow !== "none");
-  const sourceDecor = hasStart ? decor.slice(0, 1) : [];
-  return { shafts, sourceDecor, targetDecor: decor.slice(sourceDecor.length), labels };
+  // Native draw.io paints the source before the target. SysML containment
+  // paints two primitives per terminal (crosshair path and ellipse).
+  const sourceCount = Number(startArrow !== "none" && startArrow !== "") + Number(startArrow === "sysMLPackCont");
+  return { shafts, sourceDecor: decor.slice(0, sourceCount), targetDecor: decor.slice(sourceCount), labels };
 }
 
 const PATH_TOKEN = /[a-zA-Z]|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?/g;
@@ -1600,7 +1685,7 @@ function originalEdgeParts(model: DomEl, motion: CompiledMotion, groups: Map<str
   for (const [id, cell] of ids) {
     const parent = attr(cell, "parent");
     const group = groups.get(id);
-    if (!parent || !group || !isEdgeLabel(cell)) continue;
+    if (!parent || !group || !isEdgeLabel(cell, ids)) continue;
     const parts = labels.get(parent) ?? [];
     parts.push(group);
     labels.set(parent, parts);

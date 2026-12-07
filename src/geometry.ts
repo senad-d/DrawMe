@@ -47,9 +47,10 @@ export function geometryIsRelative(cell: DomEl): boolean {
   return firstByTag(cell, "mxGeometry")?.getAttribute("relative") === "1";
 }
 
-/** True for separate edge-label vertices. */
-export function isEdgeLabel(cell: DomEl): boolean {
-  return (attr(cell, "style") ?? "").includes("edgeLabel");
+/** A style-tagged label, or (with page context) a vertex parented to an edge. */
+export function isEdgeLabel(cell: DomEl, ids?: ById): boolean {
+  return (attr(cell, "style") ?? "").includes("edgeLabel")
+    || (cell.getAttribute("vertex") === "1" && ids?.get(attr(cell, "parent") ?? "")?.getAttribute("edge") === "1");
 }
 
 export function isVisible(cell: DomEl, byId: ById): boolean {

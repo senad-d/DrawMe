@@ -1165,6 +1165,9 @@ function admitStoredMotion(raw: string, ids: ById, origins: Map<DomEl, number>, 
   for (const cell of ids.values()) {
     if (attr(cell, "vertex") === "1" || attr(cell, "edge") === "1") {
       report.spend("stored motion cell ancestry", origins.get(cell) ?? 1);
+    } else {
+      // Motion also checks authored opacity on non-animatable layers, once per layer.
+      report.spend("stored motion cell ancestry", textUnits(attr(cell, "style")));
     }
   }
 }

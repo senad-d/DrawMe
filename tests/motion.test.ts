@@ -23,6 +23,8 @@ import {
   type MotionStep,
 } from "../src/motion";
 import { MOTION_TAG, decodeStoredMotion, encodeMotionSpec, type EdgeParts, type MotionLayer, type MotionVersion } from "../src/motion-contract";
+import { applyReveal } from "../src/motion-reveal";
+import { applyTravel } from "../src/motion-travel";
 import { buildStoryboard, sampleFrames, MAX_STORYBOARD_FRAMES } from "../src/storyboard";
 import { validateXml } from "../src/validate";
 import { walkElements } from "../src/svg-helpers";
@@ -306,6 +308,32 @@ describe("enhanced actual-time compilation", () => {
       .toContainEqual(expect.stringContaining("hidden by an ancestor"));
   });
 
+  it("counts an erase completed at the exact start of a child effect as hidden", () => {
+    const page = model(PAGE.replace("</root>", '<mxCell id="el" vertex="1" parent="e" style="text;"><mxGeometry relative="1" as="geometry"/></mxCell></root>'));
+    const erase: MotionStep = { effect: "erase", cells: ["e"], duration: 900 };
+    const focus: MotionStep = { effect: "highlight", cells: ["el"], duration: 300 };
+    const spec = { steps: [erase, focus] };
+    const make = (steps: MotionStep[]) => compileMotion({ steps }, motionCells(page), DEFAULT_ACCENT, 2);
+    expect(make(spec.steps).errors).toContainEqual(expect.stringContaining("'el', hidden by an ancestor"));
+    storeMotion(page, encodeMotionSpec(spec, 2));
+    expect(analyzeStoredMotion(page)?.errors).toEqual(make(spec.steps).errors);
+    expect(make([focus, erase]).errors).toEqual([]);
+    expect(make([erase, { effect: "drawIn", cells: ["e"] }, focus]).errors).toEqual([]);
+  });
+
+  it("rejects effects below an opacity-zero layer only in enhanced motion", () => {
+    const xml = PAGE.replace('<mxCell id="1" parent="0"/>', '<mxCell id="1" parent="0" style="opacity=0;"/><mxCell id="sub" parent="1"/>')
+      .replace('value="A" vertex="1" parent="1"', 'value="A" vertex="1" parent="sub"');
+    const page = model(xml);
+    const spec: MotionSpec = { steps: [{ effect: "highlight", cells: ["a"] }] };
+    const cells = motionCells(page);
+    expect(compileMotion(spec, cells, DEFAULT_ACCENT, 2).errors).toContainEqual(expect.stringContaining("hidden by an ancestor"));
+    storeMotion(page, encodeMotionSpec(spec, 2));
+    expect(analyzeStoredMotion(page)?.errors).toContainEqual(expect.stringContaining("hidden by an ancestor"));
+    expect(compileMotion(spec, cells).errors).toEqual([]);
+    expect(compileMotion(spec, motionCells(model(xml.replace("opacity=0;", "opacity=100;"))), DEFAULT_ACCENT, 2).errors).toEqual([]);
+  });
+
   it("restores authored opacity and samples the actual cubic-bezier curve", () => {
     const cells = motionCells(model());
     cells.get("a")!.style = "opacity=60;";
@@ -509,6 +537,33 @@ describe("motion SVG injection", () => {
     expect(result).toContain("#drawme-motion-part-3 { opacity: 0; }");
   });
 
+  it("reveal tracks a detached untagged label at its authored connector fraction", () => {
+    const page = model(PAGE.replace("</root>", '<mxCell id="el" vertex="1" parent="e" style="text;html=1;"><mxGeometry relative="1" x="0.5" as="geometry"/></mxCell></root>'));
+    const motion = compileMotion({ loop: false, steps: [
+      { effect: "drawIn", cells: ["e"], ease: "linear" },
+      { effect: "erase", cells: ["e"], ease: "linear" },
+    ] }, motionCells(page), DEFAULT_ACCENT, 2).compiled!;
+    const svg = SVG.replace("</svg>", '<g data-cell-id="el" id="label"><text>Separate label</text></g></svg>');
+    const output = injectMotion(svg, motion, [], { model: page, layers: [applyReveal] });
+    const label = new DOMParser().parseFromString(output, "image/svg+xml").getElementById("label")!;
+    const progress = label.parentNode as typeof label;
+    const alpha = progress.parentNode as typeof label;
+    expect(progress.getAttribute("style")).toContain("- 0.65) * 5)");
+    expect(output).toContain(`[data-drawme-reveal-track="${progress.getAttribute("data-drawme-reveal-track")}"] { --drawme-connector-reveal: 0; }`);
+    expect(output).toContain(`[data-drawme-reveal-track="${alpha.getAttribute("data-drawme-reveal-track")}"] { --drawme-connector-label-alpha: 0; }`);
+  });
+
+  it("anchors an arrival pulse at the target arrow even when the source marker is an oval", () => {
+    // Native draw.io coordinates: the shaft ends 14 px before the block tip.
+    const page = model(PAGE.replace('value="calls" edge=', 'value="calls" style="startArrow=oval;endArrow=block;" edge='));
+    const svg = SVG.replace('d="M 120 60 L 232 60"', 'd="M 128.5 102.5 L 591.53 102.5"')
+      .replace('<path d="M 240 60 L 232 64 L 232 56 Z" fill="#000"/>',
+        '<ellipse cx="125" cy="102.5" rx="3.5" ry="3.5" fill="#000" pointer-events="all"/><path d="M 605.53 102.5 L 591.53 109.5 L 591.53 95.5 Z" fill="#000"/>');
+    const motion = compileMotion({ steps: [{ effect: "travel", cells: ["e"] }] }, motionCells(page), DEFAULT_ACCENT, 2).compiled!;
+    const output = injectMotion(svg, motion, [], { model: page, layers: [applyTravel] });
+    expect(output).toMatch(/<circle cx="605\.53" cy="102\.5"[^>]+data-drawme-arrival="1"/);
+  });
+
   it("accepts split painted shafts, not missing or disconnected geometry", () => {
     const page = model();
     const motion = compile({ steps: [{ effect: "drawIn", cells: ["e"] }] }, 2).compiled!;
@@ -575,6 +630,24 @@ describe("motion SVG injection", () => {
     expect(rendered).toMatch(/g\[data-cell-id="a"\] \{ animation: [^;]+; \}/);
     const original = compile({ steps: [{ effect: "popIn", cells: ["a"] }] }).compiled!;
     expect(injectMotion(svg, original)).not.toContain("data-drawme-pop-for");
+  });
+
+  it("scales HTML glyphs on a text-only cell instead of its transparent hit rectangle", () => {
+    const svg = SVG.replace('<g data-cell-id="a"><g><rect x="40" y="40" width="80" height="40"/></g></g>', `
+      <g data-cell-id="a"><g><rect x="40" y="40" width="120" height="40" fill="none" stroke="none" pointer-events="all"/></g>
+      <g><switch><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="display: flex; width: 120px;">
+        <div id="glyphs"><div style="display: inline-block;">Title</div></div></div></foreignObject>
+        <image id="fallback" x="42" y="50" width="50" height="20"/></switch></g></g>`);
+    const motion = compile({ loop: false, steps: [
+      { effect: "popOut", cells: ["a"], scale: 0.4 }, { effect: "popIn", cells: ["a"], scale: 0.4 },
+    ] }, 2).compiled!;
+    const output = injectMotion(svg, motion);
+    const doc = new DOMParser().parseFromString(output, "image/svg+xml");
+    const glyphs = doc.getElementById("glyphs")!;
+    expect(glyphs.getAttribute("data-drawme-pop-for")).toBe("a");
+    expect(doc.getElementById("fallback")?.parentNode).toHaveProperty("tagName", "g");
+    expect(output).toMatch(/div\[data-drawme-pop-for="a"\] \{ animation: [^;]+; transform-box: border-box; transform-origin: center; \}/);
+    expect(output).toContain('div[data-drawme-pop-for="a"] { animation: none !important; transform: translate(0px, 0px) scale(1) !important; }');
   });
 
   it("refuses an SVG that lacks an animated cell", () => {
