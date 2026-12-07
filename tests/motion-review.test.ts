@@ -190,6 +190,21 @@ describe("actual-time storyboard review", () => {
     expect(boardCells(board, frames.length).get("curve")?.getAttribute("style")).not.toContain("strokeColor=none");
   });
 
+  it("does not estimate a nonrectangular terminal projection but permits an explicitly unprojected pin", () => {
+    const page = model([
+      vertex("a", [20, 70]), vertex("b", [280, 70], "shape=ellipse;perimeter=ellipsePerimeter;"),
+      edge("projected", ["a", "b"], "exitX=1;exitY=0.5;entryX=0;entryY=0;"),
+      edge("fixed", ["a", "b"], "exitX=1;exitY=0.5;entryX=0;entryY=0;entryPerimeter=0;"),
+    ]);
+    const { frames } = reviewFrames(page, compile(page, { steps: [
+      { effect: "drawIn", cells: ["projected", "fixed"], duration: 800, ease: "linear" },
+    ] }));
+    const tile = boardCells(buildStoryboard(page, frames), frames.findIndex(({ time }) => time === 400) + 1);
+    expect(tile.get("caption")?.getAttribute("value")).toContain("playback-only route");
+    expect(synthetic(tile, "shaft")).toHaveLength(1);
+    expect(tile.get("projected")?.getAttribute("style")).toContain("strokeColor=none");
+  });
+
   it("bridges a chain across the shared vertex's actual ports and reverses the next authored leg", () => {
     const page = model([
       vertex("a", [20, 70]), vertex("b", [140, 70]), vertex("c", [260, 70]), edge("in", ["a", "b"]),
@@ -286,6 +301,18 @@ describe("pacing advice", () => {
       { effect: "fadeIn", cells: ["a"], duration: 500 }, { effect: "wait", duration: 350 }, { effect: "fadeIn", cells: ["b"], duration: 500 },
     ] });
     expect(samePhase).toEqual([]);
+  });
+
+  it("measures only the idle interval immediately before a group begins during a stagger cascade", () => {
+    const page = model([vertex("a", [20, 70]), vertex("b", [120, 70]), vertex("c", [220, 70]), vertex("focus", [320, 70])]);
+    const diagnose = (delay: number) => warningValues(warningsOf(page, { loop: false, steps: [
+      { effect: "fadeIn", cells: ["a", "b", "c"], duration: 400, stagger: 1000 },
+      { effect: "dim", cells: ["focus"], duration: 100, delay },
+    ] }));
+    // The second peer ends at 1400ms; the third starts at 2000ms.
+    expect(diagnose(-800)).toEqual([["group-pause", 1, 200], ["peer-stagger", 1, 1000]]);
+    expect(diagnose(-600)).toEqual([["peer-stagger", 1, 1000]]);
+    expect(diagnose(-400)).toEqual([["group-pause", 1, 0], ["peer-stagger", 1, 1000]]);
   });
 
   it("uses the first authored phase for concurrent parallel work even when another batch starts between its steps", () => {
