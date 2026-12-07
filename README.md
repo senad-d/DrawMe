@@ -153,7 +153,7 @@ pi --no-extensions -e .
 | --- | --- |
 | `/drawme <description>` | Kick off authoring, per-edit validation, the gated multi-pass visual review, and autonomous final export. |
 | `/drawme-check` | Report the detected CLI path, version, and Mermaid import and `--layout` support, or explain why the CLI is unavailable. |
-| `/drawme-export <file> [png\|svg\|animated-svg\|pdf\|jpg]` | One-shot final export of an existing `.drawio`. `animated-svg` verifies native connector flow or a portable native page sequence. For stored DrawMe motion, use `drawio_animate` with `input` and omit `steps`. |
+| `/drawme-export <file> [png\|svg\|animated-svg\|pdf\|jpg]` | One-shot final export of an existing `.drawio`. `animated-svg` verifies native connector flow or a portable native page sequence. For stored DrawMe motion, use `drawio_animate` with just `input`. |
 
 ## Tools
 
@@ -163,7 +163,7 @@ Registered for the model to call directly.
 | --- | --- |
 | `drawio_check` | Resolve the draw.io binary, version, and whether it supports Mermaid import and `--layout`. |
 | `drawio_export` | Export a `.drawio` to PNG/SVG/PDF/JPG. `animated:true` requires a final SVG, preserves connector flow, compiles portable page sequences, and verifies that the result actually contains animation. `mode:"preview"` gives a static, unembedded review PNG that fits within 2000px on both axes, with an image attachment when eligible. `mode:"final"` gives the deliverable (editable by default for PNG/SVG/PDF). See the [export reference](docs/reference.md#mode-and-naming-behavior) for sizing, naming, and cleanup rules. |
-| `drawio_animate` | Add motion to an existing page (pop and slide entrances, connector draw-in, travelling dots, highlights, dimming, staggered cascades) from typed steps, store it on the page, and export a verified animated SVG plus a storyboard PNG sampled from visual batch end states. |
+| `drawio_animate` | Generate editable motion steps from a page, supply your own, or replay stored motion. Export a verified animated SVG with pacing advice and an optional storyboard that includes selected mid-step states. See the [animation reference](docs/reference.md#drawio_animate). |
 | `drawio_validate` | Deterministic lint for XML structure, geometry, page/container bounds, margins, overlap, explicit route-through/crossings, anchors facing away from their route, edge-label collisions, labels on connector lines, small fonts, and unchecked auto-routes. Likely direct-path obstructions for auto-routed edges are preview-review observations. The readability score reports route-through, crossings, overlaps, and anchors separately. |
 | `drawio_fit_canvas` | Fit each page's canvas to its content plus a margin (default 40px): grows cramped pages, tightens oversized ones, and shifts content to the margin origin — instead of shrinking or cramming elements. Deterministic, no CLI. |
 | `drawio_shapesearch` | Exact official `style=` strings for 10k+ AWS/Azure/GCP/Cisco/Kubernetes/UML/BPMN shapes, from a bundled local index. Use instead of guessing a style. |
@@ -242,7 +242,7 @@ Editable sources and rendered examples live in [`example/`](https://github.com/s
   <img src="https://raw.githubusercontent.com/senad-d/DrawMe/main/example/event-driven-orders.animated.svg" alt="Animated order processing: publish committed outbox events, fan out to fulfillment and notifications, then persist shipments and send email" width="900">
 </p>
 
-This Dark-theme showcase uses 13 official AWS4 components across four zones, including API Gateway, Lambda, DynamoDB, SNS, SQS, and SES. Its verified standalone SVG demonstrates pop/slide entrances, connector draw-in, travelling dots, highlights, and staggered reveals in a 12.56-second loop. Reduced-motion viewers see the static diagram. If your SVG host sanitizes animation, use the [PNG fallback](https://github.com/senad-d/DrawMe/blob/main/example/event-driven-orders.drawio.png). The [storyboard](https://github.com/senad-d/DrawMe/blob/main/example/event-driven-orders.storyboard.png) shows sampled visual states, not temporal playback.
+This Dark-theme showcase uses 13 official AWS4 components across four zones, including API Gateway, Lambda, DynamoDB, SNS, SQS, and SES. Its standalone SVG shows entrances, connector draw-in, travelling dots, and highlights in a loop. Reduced-motion viewers see the final state. If your SVG host sanitizes animation, use the [PNG fallback](https://github.com/senad-d/DrawMe/blob/main/example/event-driven-orders.drawio.png). The [storyboard](https://github.com/senad-d/DrawMe/blob/main/example/event-driven-orders.storyboard.png) shows sampled visual states. Open the SVG in a browser to judge timing and movement.
 
 ## Development
 

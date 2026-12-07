@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- `drawio_animate` can generate editable steps from a page. New motion supports overlapping cues, a soft loop reset, eased connector traffic, sustained emphasis, draw-in on dashed or flowing connectors, and more exits and timing controls. Storyboards sample mid-step states and the tool reports pacing advice. Replaying legacy stored motion without edits preserves its playback.
+
 ## [0.5.0] - 2026-12-06
 
 - New `drawio_guide` tool returns the packaged authoring guides that `/drawme` pre-loads, so an agent that starts without the command can read them.
@@ -177,7 +181,7 @@ Initial release: DrawMe as a native Pi extension for authoring, validating, and 
 - Tooling: ESLint flat config, custom `format:check`, `check:golden` asset-integrity check, Vitest suite
   with real-CLI integration tests, CI, SonarCloud, and release workflows.
 
-[Unreleased]: https://github.com/senad-d/DrawMe/compare/v0.1.11...HEAD
+[Unreleased]: https://github.com/senad-d/DrawMe/compare/v0.5.0...HEAD
 [0.1.11]: https://github.com/senad-d/DrawMe/compare/v0.1.10...v0.1.11
 [0.1.10]: https://github.com/senad-d/DrawMe/compare/v0.1.9...v0.1.10
 [0.1.9]: https://github.com/senad-d/DrawMe/compare/v0.0.1...v0.1.9
