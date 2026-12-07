@@ -17,4 +17,13 @@ describe("drawmeWorkflow", () => {
     expect(references).toContain("guides/diagram-types.md");
     expect(references).toContain(refs.xmlAuthoring);
   });
+
+  it("teaches all three motion authoring paths and how to review the sampled storyboard", () => {
+    const message = drawmeWorkflow("animate the request flow", "guides", cli, refs);
+    const final = message.split("\n").find((line) => line.startsWith("9. **Final export**"));
+    expect(final).toMatch(/`auto: true`.*generate.*explicit `steps`.*edit.*`input` alone.*reuse/i);
+    expect(final).toMatch(/up to 12.*mid-step.*end.*playback-only/i);
+    expect(final).toMatch(/if attached.*if not.*without claiming inspection.*each retry counts/i);
+    expect(final).toContain("static PNG fallback");
+  });
 });

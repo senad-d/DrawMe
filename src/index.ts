@@ -39,7 +39,10 @@ import { searchShapes } from "./shapesearch";
 import { explainFile } from "./explain";
 import { drawmeWorkflow, rendererFeatures } from "./workflow";
 import { animateDiagram } from "./animate";
-import { DEFAULT_HOLD_MS, MOTION_EFFECTS, SLIDE_DIRECTIONS } from "./motion";
+import {
+  DEFAULT_DIRECTION, DEFAULT_DURATION, DEFAULT_ROUTE, DEFAULT_TRAVEL_EASE,
+  MAX_STEPS, MAX_TOTAL_MS, MOTION_COLOR, MOTION_EASES, MOTION_EFFECTS, MOTION_RANGES, SLIDE_DIRECTIONS, TRAVEL_ROUTES,
+} from "./motion-contract";
 import { MAX_STORYBOARD_FRAMES } from "./storyboard";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -66,7 +69,8 @@ const FORMATS = ["png", "svg", "pdf", "jpg"] as const satisfies readonly ExportF
 const MODES = ["preview", "final"] as const satisfies readonly ExportMode[];
 const FORMAT = Type.Union(FORMATS.map((format) => Type.Literal(format)));
 const MODE = Type.Union(MODES.map((mode) => Type.Literal(mode)));
-const NATIVE_ANIMATION_HELP = "animated-svg verifies native page sequences or connector flow. For stored DrawMe motion, use drawio_animate with input and omit steps.";
+const STORED_MOTION_HELP = "For stored DrawMe motion, use drawio_animate with input and omit steps and auto.";
+const NATIVE_ANIMATION_HELP = `animated-svg verifies native page sequences or connector flow. ${STORED_MOTION_HELP}`;
 const EXPORT_USAGE = `Usage: /drawme-export <file> [png|svg|animated-svg|pdf|jpg]\n${NATIVE_ANIMATION_HELP}`;
 const NO_IMAGE_MODEL = "the current model cannot view images or its image support is unknown";
 
@@ -92,35 +96,76 @@ const exportParams = Type.Object({
 });
 export type DrawioExportInput = Static<typeof exportParams>;
 
+const bounds = ({ min, max }: { min: number; max: number }) => ({ minimum: min, maximum: max });
+const durationDefaults = Object.entries(DEFAULT_DURATION).map(([effect, ms]) => `${effect}: ${ms}`).join(", ");
 const motionStep = Type.Object({
   effect: Type.Union(MOTION_EFFECTS.map((effect) => Type.Literal(effect)), {
     description:
-      "fadeIn/fadeOut/dim change opacity; popIn and slideIn reveal hidden shapes; drawIn draws a hidden solid connector from source to target; highlight glows a visible cell briefly; travel sends a dot along a visible connector; wait pauses",
+      "fadeIn/fadeOut/dim change opacity; popIn/popOut and slideIn/slideOut animate shapes; drawIn/erase reveal or retract a connector, including dashed and flowing strokes; highlight emphasizes a visible cell, release ends a sustained highlight; travel moves dots along visible connectors; wait pauses",
   }),
-  cells: Type.Optional(Type.Array(Type.String(), { description: "Cell ids the effect targets (not used by wait)" })),
-  duration: Type.Optional(Type.Number({ description: "Effect length in ms; required for wait. Defaults: 500–1400 by effect" })),
-  stagger: Type.Optional(Type.Number({ description: "Start offset in ms between consecutive cells of this step, for a cascade" })),
-  parallel: Type.Optional(Type.Boolean({ description: "Start together with the previous step instead of after it" })),
-  direction: Type.Optional(
-    Type.Union(SLIDE_DIRECTIONS.map((direction) => Type.Literal(direction)), { description: "slideIn movement direction (default up)" }),
-  ),
-  color: Type.Optional(Type.String({ description: "Hex accent for highlight and travel (default #2563eb)" })),
-  value: Type.Optional(Type.Number({ description: "Target opacity 0–1 for dim (default 0.25)" })),
-});
+  cells: Type.Optional(Type.Array(Type.String(), { description: "Cell IDs in intended order. Required for visual effects; omit for wait" })),
+  duration: Type.Optional(Type.Number({
+    ...bounds(MOTION_RANGES.duration), description: `Length in ms. Required for wait; only wait can be 0. Defaults in ms: ${durationDefaults}`,
+  })),
+  stagger: Type.Optional(Type.Number({
+    ...bounds(MOTION_RANGES.stagger), description: `Start offset in ms between cells (default ${MOTION_RANGES.stagger.default}); incompatible with chain travel unless zero`,
+  })),
+  parallel: Type.Optional(Type.Boolean({ description: "Use the previous step's start rather than the current end of the sequence as the start base (default false)" })),
+  delay: Type.Optional(Type.Number({
+    ...bounds(MOTION_RANGES.delay), description: `Signed start offset in ms (default ${MOTION_RANGES.delay.default}); negative overlaps earlier work, with start clamped to 0`,
+  })),
+  direction: Type.Optional(Type.Union(SLIDE_DIRECTIONS.map((direction) => Type.Literal(direction)), {
+    description: `slideIn/slideOut only: direction of movement (default ${DEFAULT_DIRECTION})`,
+  })),
+  distance: Type.Optional(Type.Number({
+    ...bounds(MOTION_RANGES.distance), description: `slideIn/slideOut only: distance in px (default ${MOTION_RANGES.distance.default})`,
+  })),
+  scale: Type.Optional(Type.Number({
+    exclusiveMinimum: MOTION_RANGES.scale.min, maximum: MOTION_RANGES.scale.max,
+    description: `popIn/popOut only: scale at the hidden end (default ${MOTION_RANGES.scale.default})`,
+  })),
+  ease: Type.Optional(Type.Union(MOTION_EASES.map((ease) => Type.Literal(ease)), {
+    description: `Visual effects only. Omit for the effect's default curve; travel defaults to ${DEFAULT_TRAVEL_EASE}`,
+  })),
+  color: Type.Optional(Type.String({ pattern: MOTION_COLOR.source, description: "highlight/travel only: hex accent (default from the page theme)" })),
+  value: Type.Optional(Type.Number({
+    ...bounds(MOTION_RANGES.value), description: `dim only: target opacity (default ${MOTION_RANGES.value.default})`,
+  })),
+  glowRadius: Type.Optional(Type.Number({
+    ...bounds(MOTION_RANGES.glowRadius), description: `highlight only: glow radius in px (default ${MOTION_RANGES.glowRadius.default})`,
+  })),
+  repeat: Type.Optional(Type.Integer({
+    ...bounds(MOTION_RANGES.repeat), description: `highlight only: number of pulses over the step (default ${MOTION_RANGES.repeat.default})`,
+  })),
+  sustain: Type.Optional(Type.Boolean({ description: "highlight only: keep emphasis after the pulses until release, or retain it in the final state if unreleased (default false)" })),
+  route: Type.Optional(Type.Union(TRAVEL_ROUTES.map((route) => Type.Literal(route)), {
+    description: `travel only (default ${DEFAULT_ROUTE}); chain carries one dot along two or more contiguous, directed connectors in listed order, with no stagger`,
+  })),
+  dots: Type.Optional(Type.Integer({
+    ...bounds(MOTION_RANGES.dots), description: `travel only: dots per connector (default ${MOTION_RANGES.dots.default}); more than one requires exactly one independent connector`,
+  })),
+}, { additionalProperties: false });
 
 const animateParams = Type.Object({
   input: Type.String({ description: "Path to the .drawio source file" }),
-  steps: Type.Optional(
-    Type.Array(motionStep, { description: "Motion steps in order. Omit to re-export the motion already stored on the page" }),
-  ),
-  loop: Type.Optional(Type.Boolean({ description: "Repeat the sequence (default true)" })),
-  hold: Type.Optional(Type.Number({ description: `Pause on the final state in ms (default ${DEFAULT_HOLD_MS})` })),
+  steps: Type.Optional(Type.Array(motionStep, {
+    minItems: 1, maxItems: MAX_STEPS, description: `Ordered explicit steps, including edited automatic drafts. Cannot be combined with auto:true. Pre-hold timeline limit: ${MAX_TOTAL_MS} ms`,
+  })),
+  auto: Type.Optional(Type.Boolean({ description: "Set true to generate and store an editable draft for the selected page instead of supplying steps. Omit both auto and steps to replay stored motion" })),
+  loop: Type.Optional(Type.Boolean({ description: "Repeat the sequence (default true on new motion)" })),
+  hold: Type.Optional(Type.Number({
+    ...bounds(MOTION_RANGES.hold), description: `Final pause in ms for loops (default ${MOTION_RANGES.hold.default} on new motion)`,
+  })),
+  loopFade: Type.Optional(Type.Number({
+    ...bounds(MOTION_RANGES.loopFade),
+    description: `Fade back to the starting state during the end of the loop hold in ms. Default ${MOTION_RANGES.loopFade.default} for enhanced motion; 0 disables it. Setting it on legacy motion upgrades the stored spec`,
+  })),
   pageIndex: Type.Optional(Type.Integer({ minimum: 1, description: `1-based page to animate (default 1). Explicit selection requires draw.io ${INDEX_MIN} or later` })),
   output: Type.Optional(Type.String({ description: "Animated SVG path (default <name>.animated.svg next to the input)" })),
-  storyboard: Type.Optional(
-    Type.Boolean({ description: `Save a PNG with up to ${MAX_STORYBOARD_FRAMES} sampled visual batch end states (default true)` }),
-  ),
-});
+  storyboard: Type.Optional(Type.Boolean({
+    description: `Save a PNG with up to ${MAX_STORYBOARD_FRAMES} representable mid-step and end tiles (default true). Pacing advice is returned even when false`,
+  })),
+}, { additionalProperties: false });
 
 const textResult = <T>(text: string, details: T) => ({ content: [{ type: "text" as const, text }], details });
 
@@ -223,7 +268,8 @@ export default function drawme(pi: ExtensionAPI): void {
     name: "drawio_export",
     label: "draw.io: export",
     description:
-      "Export a .drawio file to PNG/SVG/PDF/JPG via the draw.io CLI. Set animated:true for a verified final SVG: persistent flowAnimation connectors are preserved and native page visibility/opacity/fade/wait sequences are compiled into standalone SVG CSS with a reduced-motion fallback. Animated export rejects static output and unsupported sequence effects. For stored DrawMe motion, use drawio_animate with input and omit steps. " +
+      "Export a .drawio file to PNG/SVG/PDF/JPG via the draw.io CLI. Set animated:true for a verified final SVG: persistent flowAnimation connectors are preserved and native page visibility/opacity/fade/wait sequences are compiled into standalone SVG CSS with a reduced-motion fallback. Animated export rejects static output and unsupported sequence effects. " +
+      STORED_MOTION_HELP + " " +
       `A mode:'preview' PNG has neither side above ${MAX_REVIEW_SIDE}px and never embeds editable XML. The result states whether a checked image was attached for the current model. A successful preview or final export can retire superseded files still tracked as previews of the same source; compare only when a comparable prior attachment is still in context. ` +
       "mode:'final' creates the deliverable (editable PNG/SVG/PDF by default). SVG output uses the authored colors even in dark-mode viewers.",
     promptSnippet:
@@ -274,18 +320,17 @@ export default function drawme(pi: ExtensionAPI): void {
     name: "drawio_animate",
     label: "draw.io: animate",
     description:
-      "Animate an existing .drawio page and export a verified standalone animated SVG. Pass ordered motion steps (fadeIn, fadeOut, dim, popIn, slideIn, drawIn, highlight, travel, wait) with cell ids, optional duration, stagger, parallel, direction, and color. Cells whose first effect is an entrance start hidden. The steps are validated against the page, stored on the page root cell (a source edit), compiled to CSS keyframes and SMIL connector dots with a reduced-motion fallback, and injected into a draw.io SVG export. Omit steps to re-export stored motion after layout edits. " +
-      `By default a storyboard PNG samples up to ${MAX_STORYBOARD_FRAMES} visual batch ends; parallel steps share a batch and standalone waits add no frame. It is a persistent file even if too large to attach for review. The storyboard checks order and visibility, not easing. ` +
-      "Effects play in browsers and SVG image embeds; draw.io itself does not play them. Persistent flowAnimation connectors are kept. highlight and travel default to the page theme's accent, and the SVG keeps the authored theme colors in every viewer.",
-    promptSnippet:
-      "Add motion to a .drawio page (draw-in connectors, pop/slide entrances, highlights, travelling dots, cascades) and export a verified animated SVG with a storyboard.",
+      "Animate an existing .drawio page and export a verified standalone animated SVG. Set auto:true to generate an editable draft from the page (structure first, then flow-order entrances and traffic), or pass explicit ordered steps to author or edit. Do not combine them. Pass input alone to reuse stored motion without rewriting it. Authoring saves validated steps on the selected page root cell; run drawio_validate afterward. Cells whose first effect is an entrance start hidden. " +
+      `Use delay for overlap, loopFade for a softer restart, and travel for independent dots, ordered chains or trains. By default a persistent storyboard PNG shows up to ${MAX_STORYBOARD_FRAMES} mid-step and end tiles where representable. It checks order and visibility, not easing; open the SVG for playback-only routes. Pacing advice is non-blocking and does not require the board. ` +
+      "Effects play in browsers and SVG image embeds with a reduced-motion fallback; draw.io itself does not play them. Persistent flowAnimation connectors and authored theme colors are kept.",
+    promptSnippet: "Generate an editable motion draft, supply explicit steps, or replay stored motion to export an animated SVG with optional storyboard.",
     parameters: animateParams,
     async execute(_id, params, signal, _onUpdate, ctx) {
       try {
         const cwd = ctx?.cwd ?? process.cwd();
-        const { input, output, steps, loop, hold, pageIndex, storyboard } = params;
+        const { input, output, steps, auto, loop, hold, loopFade, pageIndex, storyboard } = params;
         const r = await animateDiagram({ input: sessionPath(cwd, input), output: optionalSessionPath(cwd, output),
-          steps, loop, hold, pageIndex, storyboard, signal });
+          steps, auto, loop, hold, loopFade, pageIndex, storyboard, signal });
         const playback = r.loop ? `loop every ${r.durationMs}ms` : "plays once";
         const lines = [
           `Animated ${r.output} (page '${r.page}')`,
@@ -294,11 +339,16 @@ export default function drawme(pi: ExtensionAPI): void {
             ? `Stored the motion on the page root cell of ${r.source}. This is a source edit: run drawio_validate.`
             : `Re-used the motion stored in ${r.source}.`,
         ];
+        if (r.pacingWarnings.length > 0) {
+          lines.push("Pacing advice (advisory; measured from the timeline):", ...r.pacingWarnings.map(({ message }) => `- ${message}`));
+        }
+        if (r.generatedSteps) {
+          lines.push("Generated steps (copy this JSON array into `steps` to edit; omit `auto`):", "```json", JSON.stringify(r.generatedSteps, null, 2), "```");
+        }
         let image: ReviewImage | undefined;
         if (r.storyboard) {
-          const sampled = r.storyboardFramesTotal !== undefined && r.storyboardFramesTotal !== r.storyboardFrames
-            ? ` (sampled from ${r.storyboardFramesTotal} visual batches)` : "";
-          lines.push(`Storyboard: ${r.storyboard}, ${r.storyboardFrames} frame(s)${sampled}`);
+          lines.push(`Storyboard: ${r.storyboard}, ${r.storyboardFrames} frame(s) selected from ${r.storyboardFramesTotal} candidate time(s).`);
+          lines.push("Tiles estimate static states; check any playback-only positions and easing in the SVG itself.");
           const png = await readPublishedPng(r.storyboard, r.storyboardSha256);
           if (!modelSupportsImages(ctx)) {
             lines.push(`Storyboard NOT attached: ${NO_IMAGE_MODEL}. Check the step order structurally instead.`);

@@ -1,60 +1,40 @@
 /** Validate, stage, and publish DrawMe motion under a single diagram reservation. */
 import { randomUUID } from "node:crypto";
-import { accessSync, closeSync, constants, ftruncateSync, openSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, ftruncateSync, openSync, statSync, writeFileSync, type BigIntStats } from "node:fs";
 import { open, readFile, rm, writeFile } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import { DOMParser, XMLSerializer } from "@xmldom/xmldom";
 import { analyzeDrawioAnimation } from "./animation";
 import { readDiagramXml, siblingPath, withDiagramFiles } from "./diagram-files";
 import type { DomEl } from "./dom";
-import { prepareExport, rejectSourceAlias, type PreparedExport } from "./drawio";
+import { prepareExport, rejectSourceAlias, sameFile, type PreparedExport } from "./drawio";
+import { compileMotion, injectMotion, motionCells, parseMotionSpec, readStoredMotion, selectPage, storeMotion, themeAccent } from "./motion";
+import { generateMotionSteps } from "./motion-auto";
 import {
-  type MotionSpec,
-  compileMotion,
-  injectMotion,
-  motionCells,
-  parseMotionSpec,
-  readStoredMotion,
-  selectPage,
-  storeMotion,
-  themeAccent,
-} from "./motion";
-import { buildStoryboard, sampleFrames } from "./storyboard";
+  decodeStoredMotion, encodeMotionSpec, type AnimateRequest, type AnimateResult, type MotionOverrides, type MotionSpec,
+  type MotionStep, type MotionVersion,
+} from "./motion-contract";
+import { applyHighlight } from "./motion-focus";
+import { pacingWarnings } from "./motion-pacing";
+import { applyReveal } from "./motion-reveal";
+import { applyTravel, travelDots } from "./motion-travel";
+import { pageRoles } from "./page-roles";
+import { buildStoryboard, reviewFrames } from "./storyboard";
 
-export interface AnimateOptions {
-  input: string;
-  /** New motion steps. Omit to re-export the motion already stored on the page. */
+export type { AnimateResult } from "./motion-contract";
+
+export interface AnimateOptions extends Omit<AnimateRequest, "steps"> {
   steps?: unknown[];
-  loop?: boolean;
-  hold?: number;
-  pageIndex?: number;
-  output?: string;
-  /** Render a storyboard PNG of the visual batch end states (default true). */
-  storyboard?: boolean;
   binary?: string;
   signal?: AbortSignal;
 }
 
-export interface AnimateResult {
-  source: string;
-  /** True when the motion spec was written into the source file. */
-  saved: boolean;
-  page: string;
-  output: string;
-  steps: number;
-  loop: boolean;
-  sequenceMs: number;
-  durationMs: number;
-  animatedCells: number;
-  drawnConnectors: number;
-  travellingDots: number;
-  connectorFlows: number;
-  storyboard?: string;
-  storyboardSha256?: string;
-  storyboardFrames?: number;
-  storyboardFramesTotal?: number;
-  binary: string;
-  version?: string;
+const MOTION_LAYERS = [applyReveal, applyHighlight, applyTravel] as const;
+
+interface ResolvedMotion {
+  spec: MotionSpec;
+  version: MotionVersion;
+  changed: boolean;
 }
 
 function serialize(original: string, doc: unknown): string {
@@ -65,24 +45,53 @@ function serialize(original: string, doc: unknown): string {
   return serialized;
 }
 
-function resolveSpec(opts: AnimateOptions, model: DomEl): { spec: MotionSpec; changed: boolean } {
-  const errors: string[] = [];
-  const stored = readStoredMotion(model);
-  let raw: unknown = { steps: opts.steps };
-  if (opts.steps === undefined) {
-    if (!stored?.trim()) throw new Error("the page has no stored motion; pass steps to define one");
-    try {
-      raw = JSON.parse(stored);
-    } catch (error) {
-      throw new Error(`stored motion contains malformed JSON: ${(error as Error).message}`, { cause: error });
-    }
+function readMotionJson(stored: string | null): unknown {
+  if (!stored?.trim()) throw new Error("the page has no stored motion; set auto:true to generate steps or pass explicit steps");
+  try {
+    return JSON.parse(stored);
+  } catch (error) {
+    throw new Error(`stored motion contains malformed JSON: ${(error as Error).message}`, { cause: error });
   }
-  const spec = parseMotionSpec(raw, errors, opts);
+}
+
+function requireSpec(raw: unknown, opts: MotionOverrides, generation?: MotionVersion): MotionSpec {
+  const errors: string[] = [];
+  const spec = parseMotionSpec(raw, errors, opts, generation);
   if (!spec || errors.length > 0) throw new Error(errors.join("; ") || "motion specification is invalid");
-  if (opts.steps !== undefined) return { spec, changed: JSON.stringify(spec) !== stored };
-  if (opts.loop === undefined && opts.hold === undefined) return { spec, changed: false };
+  return spec;
+}
+
+function resolveSpec(opts: AnimateOptions, model: DomEl, generated?: MotionStep[]): ResolvedMotion {
+  const stored = readStoredMotion(model);
+  const authored = generated ?? opts.steps;
+  if (authored !== undefined) {
+    const spec = requireSpec({ steps: authored }, opts, 2);
+    return { spec, version: 2, changed: encodeMotionSpec(spec, 2) !== stored };
+  }
+  const raw = readMotionJson(stored);
+  const spec = requireSpec(raw, opts);
+  const version = decodeStoredMotion(raw)!.version; // A successful stored parse has decoded this envelope.
+  if (version === 1 && opts.loopFade !== undefined) {
+    // Upgrade the parsed legacy body, not its raw keys (old metadata may look like new options).
+    return { spec: requireSpec(spec, opts, 2), version: 2, changed: true };
+  }
+  if (opts.loop === undefined && opts.hold === undefined && opts.loopFade === undefined) return { spec, version, changed: false };
+  const errors: string[] = [];
   const previous = parseMotionSpec(raw, errors);
-  return { spec, changed: errors.length > 0 || previous?.loop !== spec.loop || previous?.hold !== spec.hold };
+  const changed = errors.length > 0 || previous?.loop !== spec.loop || previous?.hold !== spec.hold || previous?.loopFade !== spec.loopFade;
+  return { spec, version, changed };
+}
+
+function compilePageMotion(opts: AnimateOptions, model: DomEl) {
+  const autoRoles = opts.auto === true ? pageRoles(model) : undefined;
+  const generated = autoRoles && generateMotionSteps(model, autoRoles);
+  const resolved = resolveSpec(opts, model, generated);
+  const analysis = compileMotion(resolved.spec, motionCells(model), themeAccent(model), resolved.version);
+  if (!analysis.compiled) throw new Error(analysis.errors.join("; "));
+  const motion = analysis.compiled;
+  const warnings = pacingWarnings(autoRoles ?? pageRoles(model), motion.timeline);
+  const dots = resolved.version === 1 ? motion.dots.length : travelDots(motion.timeline).length;
+  return { ...resolved, motion, warnings, dots };
 }
 
 async function stageDiagram(input: string, xml: string, cleanup: string[]): Promise<string> {
@@ -98,10 +107,18 @@ async function stageDiagram(input: string, xml: string, cleanup: string[]): Prom
   }
 }
 
-function saveMotion(input: string, xml: string): void {
+function checkSource(input: string, original: BigIntStats, current: BigIntStats | undefined): void {
+  if (!current?.isFile() || !sameFile(original, current) || original.size !== current.size ||
+      original.mtimeNs !== current.mtimeNs || original.ctimeNs !== current.ctimeNs) {
+    throw new Error(`diagram source changed during animation: ${input}`);
+  }
+}
+
+function saveMotion(input: string, xml: string, original: BigIntStats): void {
   // Do not rename a new inode over an editable source: hard-linked paths must see the edit.
-  const source = openSync(input, "r+");
+  const source = openSync(input, constants.O_RDWR | (constants.O_NONBLOCK ?? 0));
   try {
+    checkSource(input, original, fstatSync(source, { bigint: true }));
     writeFileSync(source, xml, "utf8");
     ftruncateSync(source, Buffer.byteLength(xml, "utf8"));
   } finally {
@@ -124,6 +141,8 @@ function checkDistinctOutputs(svg: PreparedExport, board: PreparedExport, input:
 async function animateReserved(opts: AnimateOptions, output: string, storyboard: string | undefined): Promise<AnimateResult> {
   const { input, signal, binary } = opts;
   const pageIndex = opts.pageIndex ?? 1;
+  const original = statSync(input, { bigint: true, throwIfNoEntry: false });
+  if (!original) throw new Error(`input file not found: ${input}`);
   const xml = await readDiagramXml(input).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") throw new Error(`input file not found: ${input}`);
     throw error;
@@ -142,13 +161,10 @@ async function animateReserved(opts: AnimateOptions, output: string, storyboard:
       "the page already has a native draw.io page animation; remove its animation attribute (or set enabled:false) so the motion steps are the only timeline",
     );
   }
-  const { spec, changed } = resolveSpec(opts, model);
-  const analysis = compileMotion(spec, motionCells(model), themeAccent(model));
-  if (!analysis.compiled) throw new Error(analysis.errors.join("; "));
-  const motion = analysis.compiled;
+  const { spec, version, changed, motion, warnings, dots } = compilePageMotion(opts, model);
   if (changed) {
     accessSync(input, constants.W_OK);
-    storeMotion(model, JSON.stringify(spec));
+    storeMotion(model, encodeMotionSpec(spec, version));
   }
   if (storyboard !== undefined) rejectSourceAlias(input, storyboard);
   const updated = changed ? serialize(xml, doc) : undefined;
@@ -159,13 +175,13 @@ async function animateReserved(opts: AnimateOptions, output: string, storyboard:
     const renderInput = updated === undefined ? input : await stageDiagram(input, updated, temporary);
     const svg = await prepareExport(
       { input, format: "svg", output, pageIndex: opts.pageIndex, binary, signal }, renderInput,
-      async (stage) => writeFile(stage, injectMotion(await readFile(stage, "utf8"), motion, native.flowEdgeIds), "utf8"),
+      async (stage) => writeFile(stage, injectMotion(await readFile(stage, "utf8"), motion, native.flowEdgeIds, { model, layers: MOTION_LAYERS }), "utf8"),
     );
     prepared.push(svg);
-    const frames = storyboard === undefined ? [] : sampleFrames(motion.frames);
+    const review = storyboard === undefined ? undefined : reviewFrames(model, motion);
     let board: PreparedExport | undefined;
-    if (storyboard !== undefined) {
-      const boardSource = await stageDiagram(input, buildStoryboard(model, frames), temporary);
+    if (storyboard !== undefined && review) {
+      const boardSource = await stageDiagram(input, buildStoryboard(model, review.frames), temporary);
       // Its source is the generated board, not the original diagram's preview owner.
       board = await prepareExport({ input: boardSource, format: "png", mode: "final", embed: false, output: storyboard, binary, signal }, boardSource);
       prepared.push(board);
@@ -177,17 +193,19 @@ async function animateReserved(opts: AnimateOptions, output: string, storyboard:
 
     // No yield between the abort gate and publication. This is not a crash-atomic filesystem commit.
     signal?.throwIfAborted();
-    if (updated !== undefined) saveMotion(input, updated);
+    checkSource(input, original, statSync(input, { bigint: true, throwIfNoEntry: false }));
+    if (updated !== undefined) saveMotion(input, updated, original);
     const boardExport = board?.commit(); // Install before retiring any preview at the same path.
     const exported = svg.commit();
     return {
       source: input, saved: changed, page: name, output: exported.output, steps: spec.steps.length, loop: motion.loop,
       sequenceMs: Math.round(motion.sequenceMs), durationMs: Math.round(motion.durationMs),
       animatedCells: motion.targetCellIds.length, drawnConnectors: motion.drawInEdgeIds.length,
-      travellingDots: motion.dots.length, connectorFlows: native.flowEdgeIds.length,
-      ...(boardExport && {
+      travellingDots: dots, connectorFlows: native.flowEdgeIds.length, pacingWarnings: warnings,
+      ...(opts.auto === true && { generatedSteps: spec.steps }),
+      ...(boardExport && review && {
         storyboard: boardExport.output, storyboardSha256: boardExport.artifactSha256,
-        storyboardFrames: frames.length, storyboardFramesTotal: motion.frames.length,
+        storyboardFrames: review.frames.length, storyboardFramesTotal: review.total,
       }),
       binary: exported.binary, version: exported.version,
     };
@@ -198,6 +216,7 @@ async function animateReserved(opts: AnimateOptions, output: string, storyboard:
 
 /** Validate and verify all requested artifacts before saving the selected page. */
 export async function animateDiagram(opts: AnimateOptions): Promise<AnimateResult> {
+  if (opts.auto === true && opts.steps !== undefined) throw new Error("auto:true cannot be combined with explicit steps; choose one authoring path");
   const stem = basename(opts.input, extname(opts.input));
   const defaultOutput = siblingPath(opts.input, `${stem}.animated.svg`);
   const output = opts.output ?? defaultOutput;
