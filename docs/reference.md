@@ -38,7 +38,7 @@ Commands are user-facing shortcuts. Use the model-callable tools when you need e
 | --- | --- |
 | `/drawme <description>` | Starts the autonomous [authoring workflow](../README.md#the-drawme-workflow): check, source-grounded planning where applicable, author, validate, gated multi-pass review, and final export when available. |
 | `/drawme-check` | Displays the detected draw.io path, version, and whether Mermaid import and `--layout` are supported, or explains why the CLI is unavailable. |
-| `/drawme-export <file> [png\|svg\|animated-svg\|pdf\|jpg]` | Performs a final export of an existing `.drawio`; format defaults to PNG. `animated-svg` verifies native connector flow or a portable native page sequence. For stored DrawMe motion, call [`drawio_animate`](#drawio_animate) with just `input`. |
+| `/drawme-export <file> [png\|svg\|animated-svg\|pdf\|jpg]` | Performs a final export of an existing `.drawio`; format defaults to PNG. `animated-svg` verifies native connector flow or a portable native page sequence. For stored DrawMe motion, call [`drawio_animate`](#drawio_animate) with `input` and omit `steps` and `auto`. |
 
 `/drawme` resolves the draw.io CLI and sends one follow-up with the status and the diagram-types, XML-authoring, style-presets, and (when conversion is supported) Mermaid references. Pi need not reread preloaded references; a failed preload still has a read fallback, and the troubleshooting reference stays on demand. Project source is not part of the preload.
 
