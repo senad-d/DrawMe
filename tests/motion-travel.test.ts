@@ -10,16 +10,18 @@ function xml(svg: string): DomEl {
   return new DOMParser().parseFromString(svg, "application/xml").documentElement as unknown as DomEl;
 }
 
-function model(background = "#0b1220"): DomEl {
+function model(background = "#0b1220", grouped = false): DomEl {
+  const parent = grouped ? "moving" : "1";
   return xml(`<mxGraphModel background="${background}"><root>
     <mxCell id="0"/><mxCell id="1" parent="0"/>
-    <mxCell id="a" vertex="1" parent="1"/>
-    <mxCell id="b" vertex="1" parent="1"/>
-    <mxCell id="c" vertex="1" parent="1"/>
-    <mxCell id="d" vertex="1" parent="1"/>
-    <mxCell id="ab" edge="1" parent="1" source="a" target="b"/>
-    <mxCell id="cb" edge="1" parent="1" source="c" target="b" style="startArrow=classic;endArrow=none;"/>
-    <mxCell id="cd" edge="1" parent="1" source="c" target="d"/>
+    ${grouped ? '<mxCell id="moving" vertex="1" parent="1" style="group;"/>' : ""}
+    <mxCell id="a" vertex="1" parent="${parent}"/>
+    <mxCell id="b" vertex="1" parent="${parent}"/>
+    <mxCell id="c" vertex="1" parent="${parent}"/>
+    <mxCell id="d" vertex="1" parent="${parent}"/>
+    <mxCell id="ab" edge="1" parent="${parent}" source="a" target="b"/>
+    <mxCell id="cb" edge="1" parent="${parent}" source="c" target="b" style="startArrow=classic;endArrow=none;"/>
+    <mxCell id="cd" edge="1" parent="${parent}" source="c" target="d"/>
   </root></mxGraphModel>`);
 }
 
@@ -48,6 +50,9 @@ const SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 200"><defs
     </g></g>
   </g></svg>`;
 const chain: MotionStep = { effect: "travel", cells: ["ab", "cb", "cd"], route: "chain", duration: 1000 };
+const groupedSvg = SVG.replace('<g transform="translate(40 40)">', '<g transform="translate(40 40)"><g data-cell-id="moving">')
+  .replace("</svg>", "</g></svg>");
+const slide: MotionStep = { effect: "slideOut", cells: ["moving"], duration: 4500, direction: "down", distance: 80, ease: "linear" };
 
 function compile(spec: MotionSpec, page = model(), version: MotionVersion = 2) {
   return compileMotion(spec, motionCells(page), themeAccent(page), version);
@@ -138,6 +143,39 @@ describe("enhanced SVG travel layer", () => {
     expect(valueAt(radius, leg.bridgeEnd / 1000)).toBe(10);
     expect(series(radius, "values").at(-1)).toBe(2);
     expect(() => assertStandaloneImages(output)).not.toThrow();
+  });
+
+  it("places independent dots in the shaft's moving cell space without applying parent offsets twice", () => {
+    const { elements } = render({ loop: false, steps: [
+      slide, { effect: "travel", cells: ["ab"], duration: 2500, delay: -4000, ease: "linear" },
+    ] }, model(undefined, true), groupedSvg);
+    const [dot] = marked(elements, "dot");
+    const parent = elements.find((el) => attr(el, "data-cell-id") === "moving")!;
+    const edge = elemChildren(parent).find((el) => attr(el, "data-cell-id") === "ab")!;
+    expect(walkElements(edge)).toContain(dot);
+    expect([attr(dot, "cx"), attr(dot, "cy")]).toEqual(["12", "17"]);
+    expect(attr(elemChildren(dot)[0], "path")).toBe("M 0 0 L 20 0 Q 30 0 30 10 L 40 10");
+  });
+
+  it("rejects chains through a moving group during travel but accepts a chain after that group has settled", () => {
+    const page = model(undefined, true);
+    const spec = { loop: false, steps: [slide, { ...chain, delay: -4000 }] };
+    const { compiled, errors } = compile(spec, page);
+    expect(errors).toEqual([]);
+    expect(() => injectMotion(groupedSvg, compiled!, [], { model: page, layers: [applyTravel] }))
+      .toThrow("connector 'ab' cannot carry a travel chain through moving cell 'moving'");
+
+    const settled = render({ loop: false, steps: [{ ...slide, effect: "slideIn" }, chain] }, page, groupedSvg);
+    const [dot] = marked(settled.elements, "dot");
+    expect([attr(dot, "cx"), attr(dot, "cy")]).toEqual(["52", "57"]);
+  });
+
+  it("rejects root-space chains when a group animation overrides an authored port transform", () => {
+    const page = model(undefined, true);
+    const svg = groupedSvg.replace('data-cell-id="moving"', 'data-cell-id="moving" transform="translate(7 5)"');
+    const { compiled } = compile({ loop: false, steps: [{ ...slide, effect: "slideIn" }, chain] }, page);
+    expect(() => injectMotion(svg, compiled!, [], { model: page, layers: [applyTravel] }))
+      .toThrow("use independent travel or keep that group's coordinate space stationary");
   });
 
   it("keeps arc geometry and reverses the arc sweep under a reflected transform", () => {
