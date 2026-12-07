@@ -4,6 +4,7 @@ import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import * as motion from "../src/motion";
+import { MOTION_TAG } from "../src/motion-contract";
 import { MIN_OUTER_MARGIN, type ValidateResult, validateFile, validateXml } from "../src/validate";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -607,6 +608,36 @@ describe("validation budgets", () => {
   const motionSteps = Array.from({ length: 160 }, () => ({
     effect: "highlight", cells: Array.from({ length: 10 }, (_, n) => `n${n}`), duration: 10,
   }));
+
+  it("charges enhanced repeated keypoints before analyzing the tagged spec", () => {
+    const steps = motionSteps.slice(0, 8);
+    const ordinary = timeline("drawmeMotion", [MOTION_TAG, { steps }]);
+    const repeated = timeline("drawmeMotion", [MOTION_TAG, { steps: steps.map((step) => ({ ...step, repeat: 16 })) }]);
+    const analyze = vi.spyOn(motion, "analyzeStoredMotion");
+    try {
+      const stopped = validateWithLimits(repeated, { maxWork: 2600 });
+      expectIncomplete(stopped, "work");
+      expect(stopped.errors.at(-1)).toContain("during stored motion analysis");
+      expect(analyze).not.toHaveBeenCalled();
+      expect(validateWithLimits(ordinary, { maxWork: 2600 })).toMatchObject({ complete: true, errors: [] });
+      expect(analyze).toHaveBeenCalledTimes(1);
+      expect(validateXml(repeated)).toMatchObject({ complete: true, errors: [] });
+    } finally {
+      analyze.mockRestore();
+    }
+  });
+
+  it("checks enhanced chain topology in stored motion without rendered geometry", () => {
+    const graph = doc(vertex("a", 0, 0) + vertex("b", 200, 0) + edge("e", "a", "b") + edge("f", "a", "b"));
+    const wire = xmlAttribute([MOTION_TAG, { steps: [{ effect: "travel", cells: ["e", "f"], route: "chain" }] }]);
+    const tagged = graph.replace('<mxCell id="0"/>', `<mxCell id="0" drawmeMotion="${wire}"/>`);
+    expect(validateXml(tagged).errors).toContainEqual(expect.stringContaining("connector 'f' breaks the chain"));
+    const directed = tagged.replace('id="f" edge="1" parent="1" source="a" target="b" style=""',
+      'id="f" edge="1" parent="1" source="a" target="b" style="startArrow=open;endArrow=none;"');
+    const admitted = validateXml(directed);
+    expect(admitted.errors).toEqual([]);
+    expect(admitted.observations).toContainEqual(expect.stringContaining("stored motion has 1 step(s) lasting 1400ms"));
+  });
 
   it.each([
     ["work across pages", `<mxfile>${`<diagram>${graph("")}</diagram>`.repeat(80)}</mxfile>`, 64],
