@@ -9,6 +9,7 @@ import { DOMParser } from "@xmldom/xmldom";
 import { readDiagramXml } from "./diagram-files";
 import { type DomEl, attr, childrenByTag, firstByTag, graphModel } from "./dom";
 import { collectCells, isEdgeLabel } from "./geometry";
+import { isLeafVertex, vertexParentIds } from "./page-roles";
 
 // style fragment -> human noun. First match wins; order matters (specific first).
 const SHAPE_TYPES: [string, string][] = [
@@ -102,33 +103,22 @@ interface PageIndex {
 function indexPage(cells: Entry[]): PageIndex {
   const labels = new Map<string, string>();
   const edgeLabels = new Map<string, string[]>();
-  const parents = new Set<string>();
   for (const { id, cell, label } of cells) {
     if (id !== null) labels.set(id, label);
     const parent = attr(cell, "parent");
     if (!parent) continue;
-    parents.add(parent);
     if (label && cell.getAttribute("vertex") === "1" && isEdgeLabel(cell)) {
       const siblings = edgeLabels.get(parent);
       if (siblings) siblings.push(label);
       else edgeLabels.set(parent, [label]);
     }
   }
-  const containers = new Set<string>();
-  for (const e of cells) {
-    if (e.cell.getAttribute("vertex") === "1" && e.id !== null && parents.has(e.id)) containers.add(e.id);
-  }
-  return { labels, edgeLabels, containers };
+  return { labels, edgeLabels, containers: vertexParentIds(cells) };
 }
 
 /** Leaf vertices: real nodes (not containers, not edge labels). */
 function leafEntries(cells: Entry[], idx: PageIndex): Entry[] {
-  return cells.filter(
-    (e) =>
-      e.cell.getAttribute("vertex") === "1" &&
-      (e.id === null || !idx.containers.has(e.id)) &&
-      !isEdgeLabel(e.cell),
-  );
+  return cells.filter(({ cell, id }) => isLeafVertex(cell, id, idx.containers));
 }
 
 /** Group leaves by their container's label (else "Ungrouped"), keeping first-seen order. */
