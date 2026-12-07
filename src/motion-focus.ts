@@ -122,8 +122,10 @@ export function focusAt(timeline: Timeline, id: string, time: number): { strengt
 }
 
 const NON_ART = new Set(["defs", "style", "title", "desc", "metadata", "mask", "clipPath"]);
-const SHAFT_TRANSFORMS = ["transform", "transform-box", "transform-origin", "mask", "clip-path", "opacity"] as const;
-const SHAFT_PAINT = ["stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-opacity", "vector-effect"] as const;
+const SHAFT_TRANSFORMS = ["transform", "transform-box", "transform-origin", "opacity"] as const;
+// Clip the path before the parent filter runs, so the glow can spread outside
+// the reveal mask but cannot originate from the unrevealed part of the shaft.
+const SHAFT_PAINT = ["mask", "clip-path", "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-opacity", "vector-effect"] as const;
 
 function glow(peak: Peak | null): string {
   return peak?.radius ? `drop-shadow(0px 0px ${peak.radius}px ${peak.color})` : "none";
