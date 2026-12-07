@@ -238,6 +238,34 @@ describe("actual-time storyboard review", () => {
     expect(synthetic(boardCells(board, frames.length), "dot")).toHaveLength(0);
   });
 
+  it("keeps a root-space enhanced dot bright on a dim connector while a legacy dot inherits the dim", () => {
+    const spec = { loop: false, steps: [
+      { effect: "dim", cells: ["e"], value: 0.001, duration: 800 },
+      { effect: "travel", cells: ["e"], duration: 800 },
+    ] } satisfies MotionSpec;
+    for (const [version, time, opacity] of [[2, 1152, "100"], [1, 1000, "0.1"]] as const) {
+      const { frames } = reviewFrames(STRAIGHT, compile(STRAIGHT, spec, version));
+      const tile = boardCells(buildStoryboard(STRAIGHT, frames), frames.findIndex((frame) => frame.time === time) + 1);
+      expect(tile.get("caption")?.getAttribute("value")).toContain("in flight");
+      expect(synthetic(tile, "dot")[0]?.getAttribute("style")).toContain(`opacity=${opacity};`);
+    }
+  });
+
+  it("makes an enhanced dot in a transforming edge's group inherit edge and ancestor opacity", () => {
+    const page = model([
+      vertex("g", [40, 30, 390, 240], "group", "1"),
+      vertex("a", [20, 70], "", "g"), vertex("b", [280, 70], "", "g"), edge("e", ["a", "b"], PINS, { parent: "g" }),
+    ]);
+    const { frames } = reviewFrames(page, compile(page, { loop: false, steps: [
+      { effect: "popIn", cells: ["g"], duration: 500 },
+      { effect: "dim", cells: ["g"], value: 0.5, duration: 500 },
+      { effect: "dim", cells: ["e"], value: 0.25, duration: 500, parallel: true },
+      { effect: "travel", cells: ["e"], duration: 800 },
+    ] }));
+    const tile = boardCells(buildStoryboard(page, frames), frames.findIndex((frame) => frame.time === 1352) + 1);
+    expect(synthetic(tile, "dot")[0]?.getAttribute("style")).toContain("opacity=12.5;");
+  });
+
   it("shows focus during later steps and leaves the released, erased final state before loop reset", () => {
     const { frames } = reviewFrames(STRAIGHT, compile(STRAIGHT, { steps: [
       { effect: "highlight", cells: ["e"], sustain: true, color: "#15803d", duration: 400 },
