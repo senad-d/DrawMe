@@ -921,6 +921,7 @@ export function injectMotion(svg: string, motion: CompiledMotion, flowEdgeIds: s
   const style = doc.createElementNS(SVG_NS, "style");
   style.setAttribute("type", "text/css");
   style.setAttribute("data-drawme-animation", "motion"); // NOSONAR: xmldom XML elements have no browser dataset API.
+  style.setAttribute("data-drawme-duration", String(Math.round(motion.durationMs))); // NOSONAR: xmldom XML elements have no browser dataset API.
   style.appendChild(doc.createTextNode(motion.css + flowReduced));
   (defs as unknown as { appendChild(node: unknown): void }).appendChild(style);
   return new XMLSerializer().serializeToString(doc);

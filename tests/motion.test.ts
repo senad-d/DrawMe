@@ -256,6 +256,13 @@ describe("motion SVG injection", () => {
     expect(svg).toContain('g[data-cell-id="d"] * { animation: none !important; }');
   });
 
+  it("writes the rounded full loop duration on the motion stylesheet", () => {
+    const motion = compile({ loop: true, hold: 100, steps: [{ effect: "fadeIn", cells: ["a"], duration: 400.5 }] }).compiled!;
+    const doc = new DOMParser().parseFromString(injectMotion(SVG, motion), "image/svg+xml");
+    const style = Array.from(doc.getElementsByTagName("style")).find((element) => element.getAttribute("data-drawme-animation") === "motion");
+    expect(style?.getAttribute("data-drawme-duration")).toBe("501");
+  });
+
   it("refuses an SVG that lacks an animated cell", () => {
     const motion = compile({ steps: [{ effect: "fadeIn", cells: ["a"] }] }).compiled!;
     expect(() => injectMotion(SVG.replace('data-cell-id="a"', 'data-cell-id="z"'), motion)).toThrow(
