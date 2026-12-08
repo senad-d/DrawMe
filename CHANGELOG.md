@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format is based on
 
 - `drawio_animate` can generate editable steps from a page. New motion supports overlapping cues, a soft loop reset, eased connector traffic, sustained emphasis, draw-in on dashed or flowing connectors, and more exits and timing controls. Storyboards sample mid-step states and the tool reports pacing advice. Replaying legacy stored motion without edits preserves its playback.
 
+## [0.6.0] - 2026-12-08
+
+- Generate editable animation steps from a draw.io page, overlap entrances with connector reveals, and review mid-step storyboard tiles and pacing advice. New motion adds a soft loop reset, eased connector traffic, sustained highlights, dashed connector reveals, and more exit effects without changing playback for legacy stored specs.
+- Authors can generate and edit overlapping animation steps, carry traffic across connectors, and review mid-step storyboards with pacing advice.
+
 ## [0.5.0] - 2026-12-06
 
 - New `drawio_guide` tool returns the packaged authoring guides that `/drawme` pre-loads, so an agent that starts without the command can read them.
