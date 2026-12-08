@@ -31,6 +31,7 @@ type RouteFor = (id: string) => Point[] | null;
 interface ReviewFrame extends MotionFrame {
   focusStrength?: Map<string, number>;
   legacyDecor?: Map<string, number>;
+  brightenedPaintBases?: ReadonlyMap<string, number>;
 }
 
 const clamp = (n: number) => Math.min(1, Math.max(0, n));
@@ -295,7 +296,27 @@ function describeFrame(sample: Candidate, windows: CellWindow[], phases: string[
   return [`${steps.length === 1 ? "Step" : "Steps"} ${names.join(" + ")}`, ...phases].join(" · ");
 }
 
-interface FrameContext { motion: CompiledMotion; windows: CellWindow[]; traffic: ReviewDot[]; route: RouteFor }
+interface FrameContext {
+  motion: CompiledMotion;
+  windows: CellWindow[];
+  traffic: ReviewDot[];
+  route: RouteFor;
+  brightenedPaintBases?: ReadonlyMap<string, number>;
+}
+
+/** The enhanced SVG divides its group track by the base paint alpha. Only dim can raise that base. */
+function brightenedPaintBases(timeline: Timeline): Map<string, number> {
+  const bases = new Map<string, number>();
+  for (const { step } of timeline.steps) {
+    if (step.effect !== "dim") continue;
+    const value = step.value ?? MOTION_RANGES.value.default;
+    for (const id of step.cells ?? []) {
+      const base = bases.get(id) ?? authoredOpacity(timeline.cells.get(id)?.style ?? null);
+      if (value > base) bases.set(id, value);
+    }
+  }
+  return bases;
+}
 
 function paintAt(motion: CompiledMotion, time: number) {
   const { timeline } = motion;
@@ -335,13 +356,14 @@ function routePhases(frame: ReviewFrame, route: RouteFor): string[] {
   return phases;
 }
 
-function materialize(sample: Candidate, { motion, windows, traffic, route }: FrameContext): ReviewFrame {
+function materialize(sample: Candidate, { motion, windows, traffic, route, brightenedPaintBases }: FrameContext): ReviewFrame {
   const { time } = sample;
   const { timeline } = motion;
   const frame: ReviewFrame = {
     time, label: "", kinds: [...sample.kinds], ...paintAt(motion, time), markers: markersAt(traffic, time),
     drawProgress: new Map(motion.drawInEdgeIds.map((id) => [id, revealAt(timeline, id, time)])),
     legacyDecor: timeline.version === 1 ? legacyDecorAt(windows, time) : undefined,
+    brightenedPaintBases,
   };
   frame.label = describeFrame(sample, windows, routePhases(frame, route));
   return frame;
@@ -354,7 +376,11 @@ export function reviewFrames(model: DomEl, motion: CompiledMotion): { frames: Mo
   const windows = visualWindows(motion);
   const traffic = reviewTraffic(motion);
   const samples = candidates(windows, traffic, motion, route);
-  return { frames: selected(samples).map((sample) => materialize(sample, { motion, windows, traffic, route })), total: samples.length };
+  const context: FrameContext = { motion, windows, traffic, route };
+  if (motion.timeline.version === 2 && traffic.some((dot) => dot.inheritsOpacity)) {
+    context.brightenedPaintBases = brightenedPaintBases(motion.timeline);
+  }
+  return { frames: selected(samples).map((sample) => materialize(sample, context)), total: samples.length };
 }
 
 function escapeXml(value: string): string {
@@ -406,8 +432,8 @@ function pageEntries(model: DomEl): PageEntry[] {
   return entries;
 }
 
-/** Opacity a cell shows in a frame: its own value times every container ancestor's (SVG groups nest). */
-function effectiveOpacity(id: string, frame: MotionFrame, byId: Map<string, DomEl>): number {
+/** Multiply ancestor alphas; edge-local enhanced dots inherit only the SVG group track, not authored paint. */
+function effectiveOpacity(id: string, frame: MotionFrame, byId: ById, brightenedBases?: ReadonlyMap<string, number>): number {
   let opacity = 1;
   let current: string | null | undefined = id;
   const seen = new Set<string>();
@@ -415,7 +441,11 @@ function effectiveOpacity(id: string, frame: MotionFrame, byId: Map<string, DomE
     seen.add(current);
     const cell = byId.get(current);
     if (!cell) break;
-    opacity *= frame.opacity.get(current) ?? authoredOpacity(attr(cell, "style"));
+    const authored = authoredOpacity(attr(cell, "style"));
+    const sampled = frame.opacity.get(current);
+    const base = brightenedBases?.get(current) ?? authored;
+    if (!brightenedBases) opacity *= sampled ?? authored;
+    else if (sampled !== undefined && base > 0) opacity *= sampled / base;
     current = attr(cell, "parent");
   }
   return opacity;
@@ -558,7 +588,7 @@ function markerXml(marker: Marker, tile: Tile, background: string, frame: Review
   const point = markerPoint(marker, tile);
   if (!point) return "";
   const legacy = frame.legacyDecor !== undefined;
-  const opacity = (marker.inheritsOpacity ?? legacy) ? effectiveOpacity(marker.edgeId, frame, tile.ids) : 1;
+  const opacity = (marker.inheritsOpacity ?? legacy) ? effectiveOpacity(marker.edgeId, frame, tile.ids, frame.brightenedPaintBases) : 1;
   if (opacity <= 0) return "";
   const color = MOTION_COLOR.test(marker.color) ? marker.color : DEFAULT_ACCENT;
   const rim = legacy ? "#ffffff" : background;

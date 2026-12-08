@@ -266,6 +266,26 @@ describe("actual-time storyboard review", () => {
     expect(synthetic(tile, "dot")[0]?.getAttribute("style")).toContain("opacity=12.5;");
   });
 
+  it("does not inherit authored paint alpha on an edge-local enhanced dot", () => {
+    const page = model([
+      vertex("g", [40, 30, 390, 240], "group;opacity=50;"),
+      vertex("a", [20, 70], "", "g"), vertex("b", [280, 70], "", "g"),
+      edge("e", ["a", "b"], `${PINS}opacity=25;`, { parent: "g" }),
+    ]);
+    const entrance = { effect: "popIn", cells: ["g"], duration: 500 } satisfies MotionSpec["steps"][number];
+    const travel = { effect: "travel", cells: ["e"], duration: 800, ease: "linear" } satisfies MotionSpec["steps"][number];
+    const boardAt = (steps: MotionSpec["steps"], time: number) => {
+      const { frames } = reviewFrames(page, compile(page, { loop: false, steps }));
+      return boardCells(buildStoryboard(page, frames), frames.findIndex((frame) => frame.time === time) + 1);
+    };
+    const settled = boardAt([entrance, travel], 852);
+    expect(settled.get("caption")?.getAttribute("value")).toContain("0.852s · Step 2 travel · in flight");
+    expect(synthetic(settled, "dot")[0]?.getAttribute("style")).toContain("opacity=100;");
+    // A brighter later dim sets the SVG paint base for the entire timeline.
+    const rebased = boardAt([entrance, travel, { effect: "dim", cells: ["e"], duration: 500, value: 0.5 }], 852);
+    expect(synthetic(rebased, "dot")[0]?.getAttribute("style")).toContain("opacity=50;");
+  });
+
   it("shows focus during later steps and leaves the released, erased final state before loop reset", () => {
     const { frames } = reviewFrames(STRAIGHT, compile(STRAIGHT, { steps: [
       { effect: "highlight", cells: ["e"], sustain: true, color: "#15803d", duration: 400 },
