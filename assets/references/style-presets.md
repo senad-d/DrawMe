@@ -85,9 +85,12 @@ Keep the Light or Dark base (background, text, edges, containers, badges) and co
 
 Motion follows the theme: `drawio_animate` uses the theme accent for `highlight` and `travel` by default (`#2563EB` on a light page, `#60A5FA` on a dark one). Pass `color` only to match a Multi-color role. The motion should explain the diagram, not decorate it:
 
-- **Reveal structure before detail.** Reveal the title and containers before their children. For a real flow, use its established order: `popIn` or `slideIn` the node, `drawIn` its connector, then `popIn` the next node. For a structural view, reveal groups and associations without implying execution order.
-- **Cascade peers.** Reveal a row of similar nodes in one step with `stagger` 80–150ms rather than one step per node.
-- **Show traffic only where it exists.** Once everything is visible, `travel` dots along the actual flow (use `parallel` for concurrent hops), then `highlight` the focus node. Do not animate traffic along a structural association.
-- **Focus by dimming.** `dim` everything except the part being explained, then `fadeIn` it back.
-- **Pace for reading.** Entrances 400–700ms, connector draw-in 600–1000ms, a 300–600ms `wait` after each logical group, and a loop `hold` of 1500–2500ms so the final state can be read. Keep one full loop under about 15 seconds.
-- **Restraint.** Animate only the part being explained; leave legends and annotations static or reveal them once at the end.
+- **Reveal structure before detail.** Show the title and containers before their children. Introduce a node, draw its outgoing connector, then use a small negative `delay` so the destination starts to enter as the line approaches it. For a structural view, reveal groups and associations without implying an execution order.
+- **Cascade peers.** Reveal a row of similar nodes in one step with 80–150 ms of `stagger` rather than one step per node.
+- **Show traffic only where it exists.** Once the path is visible, use a chained `travel` for one request crossing consecutive directed hops. Use independent travel and `parallel` for concurrent branches, not a chain across a fork. Reveal structural associations without sending dots along them.
+- **Keep the focus readable.** Sustain a highlight while explaining a cell, then `release` it. Or `dim` surrounding cells and use `fadeIn` to restore them. Leave legends and annotations static.
+- **Pace for reading.** Aim for 400–700 ms entrances, 600–1000 ms draw-ins, a 300–600 ms pause between logical groups, and a 1500–2500 ms loop hold. Keep one full loop around 15 seconds or less. These are guidelines, not validation limits.
+
+Pacing warnings infer groups from the motion phases (structure, build, traffic, focus, and exits), build groups in different containers, and explicit waits. A connector followed by its destination is not by itself a new group. A `wait` or positive `delay` can create the pause; if visual work overlaps the boundary, there is no pause. The heuristic is advice: keep deliberate exceptions if they read well.
+
+Use the storyboard to review order, visibility, and selected intervals where movement can be approximated. Static samples cannot prove easing, a continuous handoff, or a smooth loop reset. Play the SVG in a browser before sharing. See the [motion authoring recipe](xml-authoring.md#motion-with-drawio_animate).

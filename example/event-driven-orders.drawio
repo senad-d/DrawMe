@@ -3,7 +3,30 @@
   <diagram id="event-driven-orders" name="Serverless orders • Dark">
     <mxGraphModel grid="1" gridSize="10" guides="1" page="1" pageScale="1" pageWidth="1540" pageHeight="1385" background="#0B1220" shadow="0">
       <root>
-        <UserObject label="" drawmeMotion="{&quot;loop&quot;:true,&quot;hold&quot;:2200,&quot;steps&quot;:[{&quot;effect&quot;:&quot;popIn&quot;,&quot;cells&quot;:[&quot;checkout&quot;,&quot;gateway&quot;,&quot;api&quot;],&quot;duration&quot;:500,&quot;stagger&quot;:100},{&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;e-submit&quot;,&quot;e-invoke&quot;],&quot;duration&quot;:650,&quot;stagger&quot;:100},{&quot;effect&quot;:&quot;popIn&quot;,&quot;cells&quot;:[&quot;outbox&quot;,&quot;relay&quot;,&quot;events&quot;],&quot;duration&quot;:550,&quot;stagger&quot;:100},{&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;e-commit&quot;,&quot;e-read&quot;,&quot;e-publish&quot;],&quot;duration&quot;:650,&quot;stagger&quot;:80},{&quot;effect&quot;:&quot;slideIn&quot;,&quot;cells&quot;:[&quot;fulfill-queue&quot;,&quot;worker&quot;,&quot;shipments&quot;,&quot;notify-queue&quot;,&quot;notifications&quot;,&quot;email&quot;],&quot;duration&quot;:550,&quot;stagger&quot;:80,&quot;direction&quot;:&quot;up&quot;},{&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;e-consume&quot;,&quot;e-work&quot;,&quot;e-persist&quot;,&quot;e-notify&quot;,&quot;e-notify-work&quot;,&quot;e-email&quot;],&quot;duration&quot;:700,&quot;stagger&quot;:80},{&quot;effect&quot;:&quot;popIn&quot;,&quot;cells&quot;:[&quot;dlq&quot;],&quot;duration&quot;:500},{&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;e-deadletter&quot;],&quot;duration&quot;:450},{&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;e-submit&quot;,&quot;e-invoke&quot;,&quot;e-commit&quot;,&quot;e-read&quot;,&quot;e-publish&quot;],&quot;duration&quot;:800,&quot;stagger&quot;:150},{&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;e-consume&quot;,&quot;e-work&quot;,&quot;e-notify&quot;,&quot;e-notify-work&quot;],&quot;duration&quot;:1000,&quot;stagger&quot;:100},{&quot;effect&quot;:&quot;highlight&quot;,&quot;cells&quot;:[&quot;worker&quot;,&quot;notifications&quot;],&quot;duration&quot;:750},{&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;e-persist&quot;,&quot;e-email&quot;],&quot;duration&quot;:900}]}" id="0"><mxCell/></UserObject>
+        <UserObject label="" drawmeMotion="[&quot;drawmeMotion/2&quot;,{&quot;loop&quot;:true,&quot;hold&quot;:2000,&quot;loopFade&quot;:480,&quot;steps&quot;:[
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;checkout&quot;],&quot;duration&quot;:450},
+          {&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;e-submit&quot;],&quot;duration&quot;:680,&quot;ease&quot;:&quot;easeIn&quot;},
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;gateway&quot;],&quot;duration&quot;:450,&quot;delay&quot;:-300},
+          {&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;e-invoke&quot;],&quot;duration&quot;:680,&quot;ease&quot;:&quot;easeIn&quot;},
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;api&quot;],&quot;duration&quot;:450,&quot;delay&quot;:-300},
+          {&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;e-commit&quot;],&quot;duration&quot;:680,&quot;ease&quot;:&quot;easeIn&quot;},
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;outbox&quot;],&quot;duration&quot;:450,&quot;delay&quot;:-300},
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;relay&quot;,&quot;events&quot;],&quot;duration&quot;:480,&quot;stagger&quot;:100},
+          {&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;e-read&quot;,&quot;e-publish&quot;],&quot;duration&quot;:650,&quot;stagger&quot;:120},
+          {&quot;effect&quot;:&quot;wait&quot;,&quot;duration&quot;:350},
+          {&quot;effect&quot;:&quot;slideIn&quot;,&quot;cells&quot;:[&quot;fulfill-queue&quot;,&quot;worker&quot;,&quot;shipments&quot;,&quot;notify-queue&quot;,&quot;notifications&quot;,&quot;email&quot;],&quot;duration&quot;:500,&quot;stagger&quot;:80,&quot;direction&quot;:&quot;up&quot;,&quot;distance&quot;:18},
+          {&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;e-consume&quot;,&quot;e-work&quot;,&quot;e-persist&quot;,&quot;e-notify&quot;,&quot;e-notify-work&quot;,&quot;e-email&quot;],&quot;duration&quot;:700,&quot;stagger&quot;:80,&quot;delay&quot;:-180},
+          {&quot;effect&quot;:&quot;wait&quot;,&quot;duration&quot;:400},
+          {&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;e-submit&quot;,&quot;e-invoke&quot;,&quot;e-commit&quot;],&quot;route&quot;:&quot;chain&quot;,&quot;duration&quot;:1750},
+          {&quot;effect&quot;:&quot;wait&quot;,&quot;duration&quot;:350},
+          {&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;e-consume&quot;,&quot;e-work&quot;,&quot;e-persist&quot;],&quot;route&quot;:&quot;chain&quot;,&quot;duration&quot;:1350},
+          {&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;e-notify&quot;,&quot;e-notify-work&quot;,&quot;e-email&quot;],&quot;route&quot;:&quot;chain&quot;,&quot;duration&quot;:1350,&quot;parallel&quot;:true},
+          {&quot;effect&quot;:&quot;wait&quot;,&quot;duration&quot;:400},
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;dlq&quot;],&quot;duration&quot;:450},
+          {&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;e-deadletter&quot;],&quot;duration&quot;:680,&quot;delay&quot;:-200},
+          {&quot;effect&quot;:&quot;wait&quot;,&quot;duration&quot;:400},
+          {&quot;effect&quot;:&quot;highlight&quot;,&quot;cells&quot;:[&quot;e-deadletter&quot;],&quot;duration&quot;:820,&quot;repeat&quot;:2,&quot;glowRadius&quot;:8,&quot;color&quot;:&quot;#FBBF24&quot;}
+        ]}]" id="0"><mxCell/></UserObject>
         <mxCell id="1" parent="0"/>
         <mxCell id="eyebrow" value="DRAWME / ANIMATED CLOUD ARCHITECTURE" style="text;html=1;whiteSpace=wrap;align=left;verticalAlign=middle;spacing=0;strokeColor=none;fillColor=none;fontFamily=Helvetica;fontColor=#60A5FA;fontSize=14;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="40" y="40" width="650" height="24" as="geometry"/>

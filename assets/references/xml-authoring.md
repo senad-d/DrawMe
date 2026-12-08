@@ -176,49 +176,42 @@ For nested elements (such as components within a responsibility boundary or work
 
 ### Motion with `drawio_animate`
 
-Use `drawio_animate` for any animation beyond continuous connector flow. Author and review the static diagram first, then pass ordered steps that reference cell ids:
+Validate and review the static page first. Then work from a copy of the diagram: `drawio_animate({ "input": "login-flow.drawio", "auto": true })` builds and saves a first pass. Check the storyboard and the returned `generatedSteps`. Copy those steps into `steps` for the next call (omit `auto`) and edit the timing or targets rather than rewriting the XML. After a layout-only edit, call `drawio_animate({ "input": "login-flow.drawio" })` to replay the stored spec without saving new steps.
 
-| Effect | Targets | Result |
-|--------|---------|--------|
-| `fadeIn` / `fadeOut` | any cell | Fade to fully visible / hidden (fadeIn also restores a dimmed cell) |
-| `dim` | any cell | Fade to `value` (default 0.25) to push it into the background |
-| `popIn` | hidden cell | Scale up from 60% with a slight overshoot while fading in |
-| `slideIn` | hidden cell | Move 32px in `direction` (default `up`) while fading in |
-| `drawIn` | hidden solid connector | Draw the line from source to target, then show its arrowhead and label |
-| `highlight` | visible cell | Brief glow (and a 4% scale on shapes) in `color` |
-| `travel` | visible connector | A dot runs along the connector in `color` |
-| `wait` | none | Pause for `duration` ms |
-
-- Steps run one after another; `parallel: true` starts a step with the previous one in the same batch. `stagger` offsets consecutive cells of one step for a cascade.
-- Use at most 200 steps. `hold`, `stagger`, and wait duration accept 0–60,000 ms; timed visual effects accept greater than 0 through 60,000 ms (0.5 ms is valid). The pre-hold timeline may be at most 300,000 ms.
-- A cell whose first effect is an entrance (`fadeIn`, `popIn`, `slideIn`, `drawIn`) starts hidden. Other cells start in their authored state. A dimmed visible cell can `fadeIn` to full opacity, but a fully visible cell cannot enter again.
-- `drawIn` needs a solid connector without `flowAnimation=1`; use `fadeIn` for dashed or flowing connectors.
-- `loop` (default true) repeats the sequence after `hold` ms (default 1600) on the final state.
-- The tool stores the steps on the page root cell (`drawmeMotion`), so a later call without `steps` re-exports the same motion after layout edits. `drawio_validate` checks the stored steps against the page.
-- The storyboard samples at most 12 captioned visual batch ends evenly, keeping the first and last. Parallel steps share a frame; wait-only batches consume time but add no frame. Use it to check order and visibility, not easing or dot movement.
-- Page 1 exported to the default `<name>.animated.svg` gets `<name>.storyboard.png`. Otherwise, append `.page-<index>.frames.png` to the full SVG output path. Use distinct SVG outputs to keep animations of multiple pages. A valid storyboard remains on disk even if it is too large to attach for review.
-- The motion plays in browsers and wherever the SVG is shown as an image (for example a README). draw.io itself does not play it.
-
-Example: reveal a three-hop flow, run traffic through it, then focus on the service.
+On a copy of [`diagrams/login-flow.drawio`](https://github.com/senad-d/DrawMe/blob/main/diagrams/login-flow.drawio), this replacement animates the three forward hops from Browser (`4`) to CDN (`5`), API Gateway (`6`), and Auth Service (`7`). CDN starts entering 200 ms before the first connector finishes. One dot follows the three hops in order; Auth Service stays highlighted while API Gateway dims and returns to full visibility, then the emphasis is released.
 
 ```json
-{ "steps": [
-  { "effect": "fadeIn", "cells": ["title", "subtitle"], "stagger": 150 },
-  { "effect": "popIn", "cells": ["client"] },
-  { "effect": "drawIn", "cells": ["e1"] },
-  { "effect": "popIn", "cells": ["api"] },
-  { "effect": "drawIn", "cells": ["e2"] },
-  { "effect": "slideIn", "cells": ["db", "queue"], "direction": "left", "stagger": 120 },
-  { "effect": "wait", "duration": 400 },
-  { "effect": "travel", "cells": ["e1"], "duration": 900 },
-  { "effect": "travel", "cells": ["e2"], "duration": 900 },
-  { "effect": "highlight", "cells": ["api"] }
-] }
+{
+  "input": "login-flow.drawio",
+  "steps": [
+    { "effect": "fadeIn", "cells": ["2"] },
+    { "effect": "wait", "duration": 400 },
+    { "effect": "popIn", "cells": ["4"] },
+    { "effect": "drawIn", "cells": ["10"], "duration": 800 },
+    { "effect": "popIn", "cells": ["5"], "delay": -200 },
+    { "effect": "drawIn", "cells": ["11"] },
+    { "effect": "slideIn", "cells": ["6"], "delay": -200 },
+    { "effect": "drawIn", "cells": ["12"] },
+    { "effect": "popIn", "cells": ["7"], "delay": -200 },
+    { "effect": "wait", "duration": 400 },
+    { "effect": "travel", "cells": ["10", "11", "12"], "route": "chain", "duration": 2400 },
+    { "effect": "wait", "duration": 400 },
+    { "effect": "highlight", "cells": ["7"], "sustain": true },
+    { "effect": "dim", "cells": ["6"] },
+    { "effect": "fadeIn", "cells": ["6"] },
+    { "effect": "release", "cells": ["7"] }
+  ]
+}
 ```
+
+- **Time the overlaps.** A negative `delay` starts before the normal anchor, not before time 0. Use it for separate cells, not competing effects on the same cell. A dimmed cell can `fadeIn`; a fully visible cell cannot enter again. Reveal a parent before animating its children. Use at most 200 steps and at most 300,000 ms before the hold; positive fractional visual durations are valid.
+- **Match effects to the story.** Use `drawIn` and `erase` to reveal or retract a solid, dashed, or flowing connector in enhanced motion. Use `popOut` or `slideOut` when an element should leave, and `distance`, `scale`, or named `ease` to tune the matching effects. Use `dots` for a train on one independent connector, not on a chain. Release a held highlight before exiting or highlighting that cell again.
+- **Review before sharing.** Run `drawio_validate` after saving motion. Pacing warnings are advice, not validation errors. The board keeps at most 12 captioned tiles, including selected mid-step states. Inspect a caption during an overlap or partial draw; for playback-only routes, easing, continuous travel, and the loop reset, open the SVG in a browser. The reduced-motion view shows the final state before reset. Keep a static PNG fallback for viewers that strip animation.
+- **Know what replays.** Explicit steps and auto save the enhanced `["drawmeMotion/2", …]` format; simple replay preserves legacy object playback. Enhanced loops fade back to the initial state inside the hold unless `loopFade` or `hold` is `0`. See the [tool reference](../../docs/reference.md#drawio_animate) for the full options, timing rules, storage and output details.
 
 ### Timed page animation in standalone SVG
 
-Use this native draw.io sequence only when draw.io's own viewer must play the animation; otherwise prefer `drawio_animate`. A page cannot carry both.
+Use this native draw.io sequence only when draw.io's own viewer must play the animation; otherwise prefer `drawio_animate`. An enabled native page sequence cannot coexist with DrawMe motion on the same page.
 
 Use a page sequence when elements should appear, disappear, or fade in a defined order. The sequence is native draw.io animation JSON stored on a `UserObject` that wraps root cell `0`. Replace the normal `<mxCell id="0" />` with the wrapper — never include both:
 

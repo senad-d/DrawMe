@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DOMParser } from "@xmldom/xmldom";
 import type { DomEl } from "../src/dom";
 import {
@@ -9,9 +9,11 @@ import {
   MOTION_ATTRIBUTE,
   analyzeStoredMotion,
   compileMotion,
+  easedFraction,
   injectMotion,
   isDarkBackground,
   motionCells,
+  opacityAt,
   parseMotionSpec,
   readStoredMotion,
   selectPage,
@@ -20,6 +22,9 @@ import {
   type MotionSpec,
   type MotionStep,
 } from "../src/motion";
+import { MOTION_TAG, decodeStoredMotion, encodeMotionSpec, type EdgeParts, type MotionLayer, type MotionVersion } from "../src/motion-contract";
+import { applyReveal } from "../src/motion-reveal";
+import { applyTravel } from "../src/motion-travel";
 import { buildStoryboard, sampleFrames, MAX_STORYBOARD_FRAMES } from "../src/storyboard";
 import { validateXml } from "../src/validate";
 import { walkElements } from "../src/svg-helpers";
@@ -46,8 +51,8 @@ function model(xml = PAGE): DomEl {
   return selectPage(root).model;
 }
 
-function compile(spec: MotionSpec) {
-  return compileMotion(spec, motionCells(model()));
+function compile(spec: MotionSpec, version: MotionVersion = 1) {
+  return compileMotion(spec, motionCells(model()), DEFAULT_ACCENT, version);
 }
 
 describe("motion spec parsing", () => {
@@ -235,6 +240,245 @@ describe("motion compilation", () => {
   });
 });
 
+describe("enhanced actual-time compilation", () => {
+  it("overlaps sequential steps with a signed delay, clamps to zero, and leaves room for idle", () => {
+    const motion = compile({ loop: false, steps: [
+      { effect: "drawIn", cells: ["e"], duration: 800, delay: -10 },
+      { effect: "fadeIn", cells: ["a"], duration: 500, delay: -200, ease: "linear" },
+    ] }, 2).compiled!;
+    expect(motion.timeline.steps).toMatchObject([
+      { index: 1, batch: 1, start: 0, end: 800 },
+      { index: 2, batch: 2, start: 600, end: 1100 },
+    ]);
+    expect(motion.sequenceMs).toBe(1100);
+    expect(opacityAt(motion.timeline, "a", 599)).toBe(0);
+    expect(opacityAt(motion.timeline, "a", 800)).toBeCloseTo(0.4);
+    const idle = compile({ steps: [
+      { effect: "wait", duration: 100 },
+      { effect: "fadeIn", cells: ["a"], duration: 100, delay: 200 },
+    ] }, 2).compiled!;
+    expect(idle.timeline.steps[1]).toMatchObject({ start: 300, end: 400 });
+    expect(idle.visualEnds).toEqual([{ time: 400, label: "fadeIn a" }]);
+  });
+
+  it("uses the previous parallel step's start and never shortens a running tail", () => {
+    const motion = compile({ steps: [
+      { effect: "fadeIn", cells: ["a", "b"], duration: 600, stagger: 400, ease: "linear" },
+      { effect: "drawIn", cells: ["e"], parallel: true, delay: 200, duration: 100 },
+      { effect: "drawIn", cells: ["d"], parallel: true, delay: -50, duration: 100 },
+      { effect: "wait", duration: 25, delay: -100 },
+      { effect: "fadeOut", cells: ["a"], duration: 100 },
+    ] }, 2).compiled!;
+    expect(motion.timeline.steps.map(({ index, start, end }) => [index, start, end])).toEqual([
+      [1, 0, 1000], [3, 150, 250], [2, 200, 300], [4, 900, 925], [5, 1000, 1100],
+    ]);
+    expect(opacityAt(motion.timeline, "b", 400)).toBe(0);
+    expect(opacityAt(motion.timeline, "b", 700)).toBeCloseTo(0.5);
+  });
+
+  it("rejects same-cell occupancy at the actual start, but permits touching across batches", () => {
+    const enter = { effect: "fadeIn", cells: ["a"], duration: 100 } as const;
+    const exit: MotionStep = { effect: "fadeOut", cells: ["a"], duration: 50 };
+    const first: MotionStep = { ...enter, cells: [...enter.cells] };
+    expect(compile({ steps: [first, { ...exit, delay: -0.5 }] }, 2).errors).toContainEqual(expect.stringContaining("overlaps another effect"));
+    expect(compile({ steps: [first, exit] }, 2).compiled?.sequenceMs).toBe(150);
+    expect(compile({ steps: [first, { ...exit, parallel: true, delay: 100 }] }, 2).errors).toContainEqual(expect.stringContaining("same parallel group"));
+    expect(compile({ steps: [{ ...first, parallel: true }] }, 2).errors).toContainEqual(expect.stringContaining("no previous step"));
+  });
+
+  it("chooses starting state from the first actual event, not the first listed effect", () => {
+    const result = compile({ steps: [
+      { effect: "highlight", cells: ["a"], delay: 300, duration: 100 },
+      { effect: "popIn", cells: ["a"], delay: -400, duration: 200 },
+    ] }, 2);
+    expect(result.errors).toEqual([]);
+    expect(result.compiled?.timeline.steps.map(({ index }) => index)).toEqual([2, 1]);
+    expect(opacityAt(result.compiled!.timeline, "a", 0)).toBe(0);
+  });
+
+  it("requires ancestors to be visible throughout an actual event and treats simultaneous starts as a tie", () => {
+    const cells = motionCells(model());
+    cells.get("a")!.parent = "b";
+    const parent: MotionStep = { effect: "fadeIn", cells: ["b"], duration: 100 };
+    const child: MotionStep = { effect: "popIn", cells: ["a"], duration: 200, parallel: true };
+    function nested(steps: MotionStep[]) { return compileMotion({ steps }, cells, DEFAULT_ACCENT, 2); }
+    expect(nested([parent, child]).errors).toContainEqual(expect.stringContaining("hidden by an ancestor"));
+    expect(nested([parent, { ...child, delay: 20 }]).compiled?.sequenceMs).toBe(220);
+    expect(nested([parent, { ...child, delay: 20 }, { effect: "fadeOut", cells: ["b"], delay: -100, duration: 30 }]).errors)
+      .toContainEqual(expect.stringContaining("hidden by an ancestor"));
+  });
+
+  it("counts an erase completed at the exact start of a child effect as hidden", () => {
+    const page = model(PAGE.replace("</root>", '<mxCell id="el" vertex="1" parent="e" style="text;"><mxGeometry relative="1" as="geometry"/></mxCell></root>'));
+    const erase: MotionStep = { effect: "erase", cells: ["e"], duration: 900 };
+    const focus: MotionStep = { effect: "highlight", cells: ["el"], duration: 300 };
+    const spec = { steps: [erase, focus] };
+    const make = (steps: MotionStep[]) => compileMotion({ steps }, motionCells(page), DEFAULT_ACCENT, 2);
+    expect(make(spec.steps).errors).toContainEqual(expect.stringContaining("'el', hidden by an ancestor"));
+    storeMotion(page, encodeMotionSpec(spec, 2));
+    expect(analyzeStoredMotion(page)?.errors).toEqual(make(spec.steps).errors);
+    expect(make([focus, erase]).errors).toEqual([]);
+    expect(make([erase, { effect: "drawIn", cells: ["e"] }, focus]).errors).toEqual([]);
+  });
+
+  it("rejects effects below an opacity-zero layer only in enhanced motion", () => {
+    const xml = PAGE.replace('<mxCell id="1" parent="0"/>', '<mxCell id="1" parent="0" style="opacity=0;"/><mxCell id="sub" parent="1"/>')
+      .replace('value="A" vertex="1" parent="1"', 'value="A" vertex="1" parent="sub"');
+    const page = model(xml);
+    const spec: MotionSpec = { steps: [{ effect: "highlight", cells: ["a"] }] };
+    const cells = motionCells(page);
+    expect(compileMotion(spec, cells, DEFAULT_ACCENT, 2).errors).toContainEqual(expect.stringContaining("hidden by an ancestor"));
+    storeMotion(page, encodeMotionSpec(spec, 2));
+    expect(analyzeStoredMotion(page)?.errors).toContainEqual(expect.stringContaining("hidden by an ancestor"));
+    expect(compileMotion(spec, cells).errors).toEqual([]);
+    expect(compileMotion(spec, motionCells(model(xml.replace("opacity=0;", "opacity=100;"))), DEFAULT_ACCENT, 2).errors).toEqual([]);
+  });
+
+  it("restores authored opacity and samples the actual cubic-bezier curve", () => {
+    const cells = motionCells(model());
+    cells.get("a")!.style = "opacity=60;";
+    cells.get("b")!.style = "opacity=70;";
+    const motion = compileMotion({ steps: [
+      { effect: "dim", cells: ["a"], duration: 100, value: 0.3 },
+      { effect: "fadeIn", cells: ["a"], duration: 100, ease: "easeIn" },
+    ] }, cells, DEFAULT_ACCENT, 2).compiled!;
+    expect(opacityAt(motion.timeline, "a", 0)).toBe(0.6);
+    expect(opacityAt(motion.timeline, "a", 100)).toBe(0.3);
+    // CSS cubic-bezier(.55,0,1,.45) at x=.5 has y≈.13487, not y(.5)=.29375.
+    expect(easedFraction("easeIn", 0.5)).toBeCloseTo(0.13487, 5);
+    expect(opacityAt(motion.timeline, "a", 150)).toBeCloseTo(0.34046, 5);
+    expect(opacityAt(motion.timeline, "a", 200)).toBe(0.6);
+    expect(opacityAt(motion.timeline, "b", 200)).toBe(0.7);
+  });
+
+  it("blends the final hold back to the start without replacing the reduced state", () => {
+    const steps: MotionStep[] = [
+      { effect: "fadeIn", cells: ["a"], duration: 400 },
+      { effect: "slideOut", cells: ["b"], duration: 100, parallel: true },
+    ];
+    const motion = compile({ steps, hold: 600, loopFade: 200 }, 2).compiled!;
+    expect(motion.timeline).toMatchObject({ sequenceMs: 400, durationMs: 1000, fadeMs: 200 });
+    expect(opacityAt(motion.timeline, "a", 800)).toBe(1);
+    expect(opacityAt(motion.timeline, "a", 900)).toBeCloseTo(0.5);
+    expect(opacityAt(motion.timeline, "a", 1000)).toBe(0);
+    expect(opacityAt(motion.timeline, "b", 900)).toBeCloseTo(0.5);
+    expect(opacityAt(motion.timeline, "b", 1000)).toBe(1);
+    expect(motion.css).toContain("80% { opacity: 1; animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1); }");
+    expect(motion.css).toContain("100% { opacity: 0; }");
+    expect(motion.css.split("@media (prefers-reduced-motion: reduce)")[1]).toContain('g[data-cell-id="a"] { animation: none !important; opacity: 1 !important; }');
+    expect(motion.frames.at(-1)?.opacity.get("b")).toBe(0);
+  });
+
+  it("closes the enhanced tracks even when a draw and a pop start at time zero", () => {
+    const motion = compile({ steps: [
+      { effect: "drawIn", cells: ["e"], duration: 400 },
+      { effect: "popIn", cells: ["a"], parallel: true, duration: 100 },
+    ] }, 2).compiled!;
+    const css = motion.css;
+    expect(css).toContain("0% { opacity: 0; animation-timing-function: step-start; }");
+    expect(css).toContain("100% { opacity: 0; }");
+    expect(css).toContain("0% { transform: translate(0px, 0px) scale(0.6); animation-timing-function: cubic-bezier(0.34, 1.56, 0.64, 1); }");
+    expect(css).toContain("100% { transform: translate(0px, 0px) scale(0.6); }");
+    expect(opacityAt(motion.timeline, "e", motion.sequenceMs)).toBe(1);
+    expect(opacityAt(motion.timeline, "e", motion.durationMs)).toBe(0);
+  });
+
+  it("adds no time for fading and disables it for zero fade, zero hold, and once", () => {
+    const steps: MotionStep[] = [{ effect: "fadeIn", cells: ["a"], duration: 400 }];
+    expect(compile({ steps, hold: 100 }, 2).compiled?.timeline).toMatchObject({ durationMs: 500, fadeMs: 100 });
+    const disabled = compile({ steps, hold: 100, loopFade: 0 }, 2).compiled!;
+    expect(disabled.timeline).toMatchObject({ durationMs: 500, fadeMs: 0 });
+    expect(disabled.css).toContain("100% { opacity: 1; }");
+    expect(compile({ steps, hold: 0 }, 2).compiled?.timeline).toMatchObject({ durationMs: 400, fadeMs: 0 });
+    expect(compile({ steps, hold: 100, loop: false }, 2).compiled?.timeline).toMatchObject({ durationMs: 400, fadeMs: 0 });
+  });
+
+  it("mirrors exit transforms and allows clean re-entry using changed or default knobs", () => {
+    const motion = compile({ loop: false, steps: [
+      { effect: "popOut", cells: ["a"], scale: 0.4, ease: "linear", duration: 100 },
+      { effect: "fadeIn", cells: ["a"], duration: 100 },
+      { effect: "slideOut", cells: ["a"], direction: "right", distance: 64, duration: 100 },
+      { effect: "slideIn", cells: ["a"], direction: "right", duration: 100 },
+      { effect: "popOut", cells: ["a"] },
+    ] }, 2).compiled!;
+    expect(motion.css).toContain("transform: translate(0px, 0px) scale(0.4);");
+    expect(motion.css).toContain("transform: translate(64px, 0px) scale(1);");
+    expect(motion.css).toContain("transform: translate(-32px, 0px) scale(1);");
+    expect(motion.css).toContain("transform: translate(0px, 0px) scale(0.6);");
+    expect(motion.timeline.steps.at(-1)?.duration).toBe(550);
+    expect(opacityAt(motion.timeline, "a", 70)).toBeCloseTo(0.5);
+    expect(opacityAt(motion.timeline, "a", 100)).toBe(0);
+    expect(opacityAt(motion.timeline, "a", 200)).toBe(1);
+    expect(motion.css).toContain("opacity: 0 !important; transform: translate(0px, 0px) scale(1) !important;");
+  });
+
+  it("does not assign a hidden cell an exit or certify an unchanged timeline", () => {
+    const exit: MotionStep = { effect: "popOut", cells: ["a"] };
+    expect(compile({ steps: [exit, exit] }, 2).errors).toContainEqual(expect.stringContaining("hidden at that point"));
+    expect(compile({ steps: [{ effect: "dim", cells: ["a"], value: 1 }] }, 2).errors).toContainEqual(expect.stringContaining("no effective visual change"));
+  });
+
+  it("checks field-specific options without imposing an integer duration minimum", () => {
+    const fractional = compile({ loop: false, steps: [{ effect: "fadeIn", cells: ["a"], duration: 0.5, delay: -60_000 }] }, 2);
+    expect(fractional.compiled?.durationMs).toBe(0.5);
+    const bad = compile({ steps: [
+      { effect: "popOut", cells: ["a"], scale: 0, distance: 32, duration: 60_001 },
+      { effect: "slideIn", cells: ["b"], distance: 2049, delay: -60_001 },
+      { effect: "highlight", cells: ["a"], repeat: 1.5, glowRadius: 65 },
+      { effect: "wait", duration: 0, ease: "linear" },
+    ] }, 2);
+    expect(bad.errors).toEqual(expect.arrayContaining([
+      "motion step 1 (popOut) duration must be greater than 0 and at most 60000 ms",
+      "motion step 1 (popOut) scale must be greater than 0 and at most 1",
+      "motion step 1 (popOut) does not accept distance",
+      "motion step 2 (slideIn) distance must be between 0 and 2048",
+      "motion step 2 (slideIn) delay must be between -60000 and 60000",
+      "motion step 3 (highlight) repeat must be an integer between 1 and 16",
+      "motion step 3 (highlight) glowRadius must be between 0 and 64",
+      "motion step 4 (wait) ease is only valid for visual effects",
+    ]));
+    expect(compile({ loopFade: Infinity, steps: fractional.spec!.steps }, 2).errors).toContainEqual(expect.stringContaining("loopFade must be between"));
+  });
+
+  it("keeps existing step and pre-hold limits in the enhanced generation", () => {
+    const wait: MotionStep = { effect: "wait", duration: 60_000 };
+    const enter: MotionStep = { effect: "fadeIn", cells: ["a"], duration: 60_000 };
+    const steps = [wait, wait, wait, wait, enter];
+    expect(compile({ steps, hold: 60_000 }, 2).compiled?.timeline).toMatchObject({ sequenceMs: 300_000, durationMs: 360_000 });
+    expect(compile({ steps: [wait, ...steps] }, 2).errors).toContainEqual(expect.stringContaining("maximum 300000"));
+    const zeros = Array.from({ length: 199 }, () => ({ ...wait, duration: 0 }));
+    expect(compile({ steps: [...zeros, enter] }, 2).compiled).not.toBeNull();
+    expect(compile({ steps: [...zeros, enter, wait] }, 2).errors).toContainEqual(expect.stringContaining("maximum 200"));
+  });
+
+  it("validates held emphasis independently from other cells and travel", () => {
+    const hold: MotionStep = { effect: "highlight", cells: ["e"], sustain: true, repeat: 16 };
+    const trip: MotionStep = { effect: "travel", cells: ["e"] };
+    const release: MotionStep = { effect: "release", cells: ["e"] };
+    expect(compile({ steps: [hold, trip, release, { effect: "erase", cells: ["e"] }, { effect: "drawIn", cells: ["e"] }] }, 2).errors).toEqual([]);
+    expect(compile({ steps: [hold, hold] }, 2).errors).toContainEqual(expect.stringContaining("still emphasized"));
+    expect(compile({ steps: [hold, { effect: "erase", cells: ["e"] }] }, 2).errors).toContainEqual(expect.stringContaining("still emphasized"));
+    expect(compile({ steps: [hold, { ...release, cells: ["d"] }] }, 2).errors).toContainEqual(expect.stringContaining("not held"));
+  });
+
+  it("requires a directed, contiguous chain and limits trains to one independent edge", () => {
+    const chain: MotionStep = { effect: "travel", cells: ["e", "d"], route: "chain" };
+    expect(compile({ steps: [chain] }, 2).compiled?.sequenceMs).toBe(1400);
+    expect(compile({ steps: [{ ...chain, stagger: 1 }] }, 2).errors).toContainEqual(expect.stringContaining("cannot use stagger"));
+    expect(compile({ steps: [{ ...chain, dots: 2 }] }, 2).errors).toContainEqual(expect.stringContaining("exactly one independent connector"));
+    expect(compile({ steps: [{ effect: "travel", cells: ["d"], dots: 8 }] }, 2).errors).toEqual([]);
+    const cells = motionCells(model());
+    const second = cells.get("d")!;
+    second.source = "a";
+    second.target = "b";
+    expect(compileMotion({ steps: [chain] }, cells, DEFAULT_ACCENT, 2).errors).toContainEqual(expect.stringContaining("'d' breaks the chain"));
+    second.style = "startArrow=classic;endArrow=none;";
+    expect(compileMotion({ steps: [chain] }, cells, DEFAULT_ACCENT, 2).errors).toEqual([]);
+    second.style = "startArrow=classic;endArrow=classic;";
+    expect(compileMotion({ steps: [chain] }, cells, DEFAULT_ACCENT, 2).errors).toContainEqual(expect.stringContaining("clear arrow direction"));
+  });
+});
+
 describe("motion SVG injection", () => {
   it("marks connector parts, adds SMIL dots, and appends the stylesheet", () => {
     const motion = compile({
@@ -254,6 +498,156 @@ describe("motion SVG injection", () => {
     expect(svg).toContain('repeatCount="indefinite"');
     expect(svg).toContain('data-drawme-animation="motion"');
     expect(svg).toContain('g[data-cell-id="d"] * { animation: none !important; }');
+  });
+
+  it("shares original painted paths, arrow and edge labels before any enhanced overlay mutates the SVG", () => {
+    // Shaft/marker/label markup from the bundled login-flow draw.io export, with
+    // a transparent hit path and separately rendered edge label alongside it.
+    const shaft = '<path d="M 180 349.7 L 270 349.7 Q 280 349.7 290 349.7 L 369.76 349.7" fill="none" stroke="#60a5fa" stroke-width="2" stroke-miterlimit="10" pointer-events="stroke" style="stroke: rgb(96, 165, 250);"/>';
+    const mark = '<path d="M 379.76 349.7 L 369.76 353.03 L 369.76 346.37 Z" fill="#60a5fa" stroke="#60a5fa" pointer-events="all"/>';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg"><defs><g id="drawme-motion-part-1"/></defs>
+      <g data-cell-id="e"><g>
+        <path d="M 180 349.7 L 369.76 349.7" fill="none" stroke="transparent" pointer-events="all"/>
+        ${shaft}${mark}</g><g><switch><text>POST /login</text></switch></g></g>
+      <g data-cell-id="el"><g><text>separate label</text></g></g></svg>`;
+    const page = model(PAGE.replace("</root>", '<mxCell id="el" vertex="1" parent="e" style="edgeLabel;"><mxGeometry relative="1" as="geometry"/></mxCell></root>'));
+    const motion = compileMotion({ steps: [{ effect: "drawIn", cells: ["e"] }] }, motionCells(page), DEFAULT_ACCENT, 2).compiled!;
+    let original: EdgeParts | undefined;
+    const result = injectMotion(svg, motion, [], { model: page, layers: [
+      (c) => {
+        original = c.parts("e");
+        expect(original.shafts.map((el) => el.getAttribute("d"))).toEqual(["M 180 349.7 L 270 349.7 Q 280 349.7 290 349.7 L 369.76 349.7"]);
+        expect(original.sourceDecor).toEqual([]);
+        expect(original.targetDecor).toHaveLength(1);
+        expect(original.labels.map((el) => el.tagName)).toEqual(["g", "switch"]);
+        const overlay = c.doc.createElementNS("http://www.w3.org/2000/svg", "path");
+        overlay.setAttribute("id", c.freshId());
+        overlay.setAttribute("fill", "none");
+        overlay.setAttribute("stroke", "red");
+        overlay.setAttribute("d", "M 0 0 L 10 0");
+        (c.groups.get("e") as unknown as { appendChild(child: typeof overlay): void }).appendChild(overlay);
+      },
+      (c) => {
+        expect(c.parts("e")).toBe(original);
+        expect(c.parts("e").shafts).toHaveLength(1);
+        c.addCss(`#${c.freshId()} { opacity: 0; }`);
+      },
+    ] });
+    expect(result).toContain('id="drawme-motion-part-2"');
+    expect(result).toContain("#drawme-motion-part-3 { opacity: 0; }");
+  });
+
+  it("reveal tracks a detached untagged label at its authored connector fraction", () => {
+    const page = model(PAGE.replace("</root>", '<mxCell id="el" vertex="1" parent="e" style="text;html=1;"><mxGeometry relative="1" x="0.5" as="geometry"/></mxCell></root>'));
+    const motion = compileMotion({ loop: false, steps: [
+      { effect: "drawIn", cells: ["e"], ease: "linear" },
+      { effect: "erase", cells: ["e"], ease: "linear" },
+    ] }, motionCells(page), DEFAULT_ACCENT, 2).compiled!;
+    const svg = SVG.replace("</svg>", '<g data-cell-id="el" id="label"><text>Separate label</text></g></svg>');
+    const output = injectMotion(svg, motion, [], { model: page, layers: [applyReveal] });
+    const label = new DOMParser().parseFromString(output, "image/svg+xml").getElementById("label")!;
+    const progress = label.parentNode as typeof label;
+    const alpha = progress.parentNode as typeof label;
+    expect(progress.getAttribute("style")).toContain("- 0.65) * 5)");
+    expect(output).toContain(`[data-drawme-reveal-track="${progress.getAttribute("data-drawme-reveal-track")}"] { --drawme-connector-reveal: 0; }`);
+    expect(output).toContain(`[data-drawme-reveal-track="${alpha.getAttribute("data-drawme-reveal-track")}"] { --drawme-connector-label-alpha: 0; }`);
+  });
+
+  it("anchors an arrival pulse at the target arrow even when the source marker is an oval", () => {
+    // Native draw.io coordinates: the shaft ends 14 px before the block tip.
+    const page = model(PAGE.replace('value="calls" edge=', 'value="calls" style="startArrow=oval;endArrow=block;" edge='));
+    const svg = SVG.replace('d="M 120 60 L 232 60"', 'd="M 128.5 102.5 L 591.53 102.5"')
+      .replace('<path d="M 240 60 L 232 64 L 232 56 Z" fill="#000"/>',
+        '<ellipse cx="125" cy="102.5" rx="3.5" ry="3.5" fill="#000" pointer-events="all"/><path d="M 605.53 102.5 L 591.53 109.5 L 591.53 95.5 Z" fill="#000"/>');
+    const motion = compileMotion({ steps: [{ effect: "travel", cells: ["e"] }] }, motionCells(page), DEFAULT_ACCENT, 2).compiled!;
+    const output = injectMotion(svg, motion, [], { model: page, layers: [applyTravel] });
+    expect(output).toMatch(/<circle cx="605\.53" cy="102\.5"[^>]+data-drawme-arrival="1"/);
+  });
+
+  it("accepts split painted shafts, not missing or disconnected geometry", () => {
+    const page = model();
+    const motion = compile({ steps: [{ effect: "drawIn", cells: ["e"] }] }, 2).compiled!;
+    const path = (d: string) => `<path d="${d}" fill="none" stroke="#000"/>`;
+    const svg = (paths: string) => `<svg xmlns="http://www.w3.org/2000/svg"><g data-cell-id="e">${paths}</g></svg>`;
+    const observeShafts: MotionLayer = (c) => expect(c.parts("e").shafts).toHaveLength(2);
+    const enhanced = { model: page, layers: [observeShafts] };
+    expect(injectMotion(svg(path("M 0 0 L 10 0") + path("M 10 0 Q 20 0 20 10")), motion, [], enhanced)).toContain("data-drawme-animation");
+    expect(() => injectMotion(svg(path("M 0 0 L 10 0") + path("M 10 5 L 20 5")), motion, [], enhanced)).toThrow("ambiguous painted line paths");
+    expect(() => injectMotion(svg('<path d="M 0 0 L 10 0" fill="none" stroke="transparent"/>'), motion, [], enhanced)).toThrow("no painted line path");
+    expect(() => injectMotion(svg(path("M 0 0 L 10 0")), motion)).toThrow("needs SVG layers");
+  });
+
+  it("preserves dashed native flow for the reveal layer and reduces only the original moving path", () => {
+    const page = model(PAGE.replace('style="dashed=1;"', 'style="dashed=1;flowAnimation=1;"'));
+    const motion = compileMotion({ steps: [{ effect: "drawIn", cells: ["d"] }] }, motionCells(page), DEFAULT_ACCENT, 2).compiled!;
+    const svg = injectMotion(SVG.replace('stroke-dasharray="3 3"', 'stroke="#000" stroke-dasharray="3 3"'), motion, ["d"], {
+      model: page,
+      layers: [(c) => expect(c.parts("d").shafts[0].getAttribute("stroke-dasharray")).toBe("3 3")],
+    });
+    expect(svg).toContain('style="animation: flow 500ms linear infinite;" data-drawme-native-flow="1"');
+    expect(svg).toContain("[data-drawme-native-flow] { animation: none !important; }");
+    expect(svg).not.toContain('g[data-cell-id="d"] *');
+  });
+
+  it("applies authored opacity only once to draw.io paint and keeps separate fill and stroke alpha", () => {
+    const page = model(PAGE.replace('value="A" vertex=', 'value="A" style="opacity=60;fillOpacity=50;strokeOpacity=80;" vertex='));
+    // draw.io pre-multiplies both opacity attributes by the authored cell opacity.
+    const svg = SVG.replace('<rect x="40"', '<rect fill-opacity="0.3" stroke-opacity="0.48" x="40"');
+    const cells = motionCells(page);
+    const fade = compileMotion({ loop: false, steps: [{ effect: "fadeIn", cells: ["a"] }] }, cells, DEFAULT_ACCENT, 2).compiled!;
+    const result = injectMotion(svg, fade);
+    expect(result).toContain('fill-opacity="0.3" stroke-opacity="0.48"');
+    expect(result).toContain('animation: none !important; opacity: 1 !important;');
+    const brighten = compileMotion({ steps: [{ effect: "dim", cells: ["a"], value: 0.8 }] }, cells, DEFAULT_ACCENT, 2).compiled!;
+    expect(opacityAt(brighten.timeline, "a", brighten.sequenceMs)).toBe(0.8);
+    const altered = new DOMParser().parseFromString(injectMotion(svg, brighten), "image/svg+xml").getElementsByTagName("rect")[0];
+    expect(Number(altered.getAttribute("fill-opacity"))).toBeCloseTo(0.4);
+    expect(Number(altered.getAttribute("stroke-opacity"))).toBeCloseTo(0.64);
+  });
+
+  it("centers enhanced pop on the rendered paint, leaving viewport-size labels out of the scale box", () => {
+    // Native draw.io wraps the painted rect and HTML label separately. The
+    // label's foreignObject spans the viewport even though its text does not.
+    const svg = SVG.replace('<g data-cell-id="a"><g><rect x="40" y="40" width="80" height="40"/></g></g>', `
+      <g data-cell-id="a"><g transform="translate(0.5,0.5)">
+        <rect id="paint" x="40" y="40" width="80" height="40"/>
+      </g><g><switch id="label"><foreignObject width="100%" height="100%"/>
+        <text x="80" y="60">A</text></switch></g></g>`);
+    const steps: MotionStep[] = [
+      { effect: "popOut", cells: ["a"], ease: "linear" },
+      { effect: "slideIn", cells: ["a"] },
+    ];
+    const enhanced = compile({ loop: false, steps }, 2).compiled!;
+    const rendered = injectMotion(svg, enhanced);
+    const doc = new DOMParser().parseFromString(rendered, "image/svg+xml");
+    const paint = doc.getElementById("paint")!;
+    const pivot = paint.parentNode?.parentNode;
+    const label = doc.getElementById("label")!;
+    expect(pivot).toMatchObject({ nodeType: 1 });
+    expect(walkElements(pivot as unknown as DomEl).map((el) => el.tagName)).toEqual(["g", "g", "rect"]);
+    expect(pivot).toHaveProperty("parentNode", label.parentNode?.parentNode);
+    expect(rendered).toMatch(/g\[data-drawme-pop-for="a"\] \{ animation: [^;]+; transform-box: fill-box; transform-origin: center; \}/);
+    expect(rendered).toMatch(/g\[data-cell-id="a"\] \{ animation: [^;]+; \}/);
+    const original = compile({ steps: [{ effect: "popIn", cells: ["a"] }] }).compiled!;
+    expect(injectMotion(svg, original)).not.toContain("data-drawme-pop-for");
+  });
+
+  it("scales HTML glyphs on a text-only cell instead of its transparent hit rectangle", () => {
+    const svg = SVG.replace('<g data-cell-id="a"><g><rect x="40" y="40" width="80" height="40"/></g></g>', `
+      <g data-cell-id="a"><g><rect x="40" y="40" width="120" height="40" fill="none" stroke="none" pointer-events="all"/></g>
+      <g><switch><foreignObject width="100%" height="100%"><div xmlns="http://www.w3.org/1999/xhtml" style="display: flex; width: 120px;">
+        <div id="glyphs"><div style="display: inline-block;">Title</div></div></div></foreignObject>
+        <image id="fallback" x="42" y="50" width="50" height="20"/></switch></g></g>`);
+    const motion = compile({ loop: false, steps: [
+      { effect: "popOut", cells: ["a"], scale: 0.4 }, { effect: "popIn", cells: ["a"], scale: 0.4 },
+    ] }, 2).compiled!;
+    const output = injectMotion(svg, motion);
+    const doc = new DOMParser().parseFromString(output, "image/svg+xml");
+    const glyphs = doc.getElementById("glyphs")!;
+    expect(glyphs.getAttribute("data-drawme-pop-for")).toBe("a");
+    expect(doc.getElementById("fallback")?.parentNode).toHaveProperty("tagName", "g");
+    expect(output).toMatch(/div\[data-drawme-pop-for="a"\] \{ animation: [^;]+; transform-box: border-box; transform-origin: center; \}/);
+    expect(output).toContain('div[data-drawme-pop-for="a"] { animation: none !important; transform: translate(0px, 0px) scale(1) !important; }');
   });
 
   it("refuses an SVG that lacks an animated cell", () => {
@@ -298,6 +692,39 @@ describe("shared SVG helpers", () => {
 });
 
 describe("motion storage", () => {
+  it("only selects enhanced defaults with the exact tuple; legacy objects ignore version-like metadata", () => {
+    const steps: MotionStep[] = [
+      { effect: "drawIn", cells: ["e"], duration: 800 },
+      { effect: "travel", cells: ["e"], duration: 700 },
+    ];
+    const baseline = compile({ steps }).compiled!;
+    const baselineSvg = injectMotion(SVG, baseline);
+    for (const version of [1, 2]) {
+      const body = { version, loopFade: 80, steps: steps.map((step) => ({ ...step, delay: -5, ease: "linear" })) };
+      for (const object of [body, { version, loopFade: 40, motion: body, steps: [] }]) {
+        const page = model();
+        const wire = JSON.stringify(object);
+        storeMotion(page, wire);
+        const motion = analyzeStoredMotion(page)?.compiled;
+        expect(motion?.timeline).toMatchObject({ version: 1, durationMs: 3100, fadeMs: 0 });
+        expect(injectMotion(SVG, motion!)).toBe(baselineSvg);
+        expect(readStoredMotion(page)).toBe(wire);
+      }
+    }
+    const page = model();
+    const tagged = encodeMotionSpec({ steps }, 2);
+    storeMotion(page, tagged);
+    expect(decodeStoredMotion(JSON.parse(tagged))).toEqual({ version: 2, body: { steps } });
+    expect(parseMotionSpec(JSON.parse(tagged), [])).toEqual({ steps });
+    expect(analyzeStoredMotion(page)?.compiled?.timeline).toMatchObject({ version: 2, durationMs: 3100, fadeMs: 320 });
+    expect(readStoredMotion(page)).toBe(tagged);
+  });
+
+  it("rejects malformed tagged input instead of guessing its generation", () => {
+    const page = model();
+    storeMotion(page, JSON.stringify([MOTION_TAG, { steps: [] }, "extra"]));
+    expect(analyzeStoredMotion(page)?.errors).toContainEqual(expect.stringContaining("malformed enhanced tuple"));
+  });
   it("wraps a plain root cell in a UserObject and reads the spec back", () => {
     const page = model();
     storeMotion(page, JSON.stringify({ steps: [{ effect: "fadeIn", cells: ["a"] }] }));
@@ -439,6 +866,37 @@ describe("storyboard", () => {
     const edge = byId.get("f1-e")!;
     expect(byId.get(edge.getAttribute("source"))?.getAttribute("value")).toBe("A");
     expect(byId.get(edge.getAttribute("target"))?.getAttribute("value")).toBe("B");
+  });
+
+  it("retains the indexed array API and materializes only the selected legacy end states", () => {
+    const steps: MotionStep[] = Array.from({ length: 15 }, (_, i) => ({ effect: i % 2 ? "fadeOut" : "fadeIn", cells: ["a"], duration: 50 }));
+    const inserts = vi.spyOn(Map.prototype, "set");
+    try {
+      const motion = compile({ steps }).compiled!;
+      const statesMade = () => inserts.mock.calls.filter(([id, value]) => id === "a" && typeof value === "number").length;
+      expect(motion.visualEnds).toHaveLength(15);
+      expect(motion.frames).toHaveLength(15);
+      expect(statesMade()).toBe(0);
+      const sampled = sampleFrames(motion.frames);
+      expect(sampled.map(({ time }) => time)).toEqual([50, 100, 200, 250, 300, 350, 450, 500, 550, 600, 700, 750]);
+      expect(statesMade()).toBe(12);
+      expect(motion.frames[0]).toBe(sampled[0]);
+      expect(motion.frames.at(-1)).toBe(sampled.at(-1));
+      expect(motion.frames.map(({ time }) => time)).toEqual([...motion.frames].map(({ time }) => time));
+      expect(statesMade()).toBe(15);
+    } finally {
+      inserts.mockRestore();
+    }
+  });
+
+  it("samples the previous legacy batch before a next-batch jump at the same timestamp", () => {
+    const motion = compile({ steps: [
+      { effect: "fadeIn", cells: ["a"], duration: 100 },
+      { effect: "drawIn", cells: ["e"], duration: 100 },
+    ] }).compiled!;
+    expect(motion.frames[0].time).toBe(motion.timeline.steps[1].start);
+    expect(motion.frames[0].opacity.get("e")).toBe(0);
+    expect(opacityAt(motion.timeline, "e", 100)).toBe(1);
   });
 
   it("samples long timelines down to the frame limit, keeping the ends", () => {

@@ -3,7 +3,30 @@
   <diagram name="Login flow" id="login">
     <mxGraphModel background="#0B1220" grid="1" gridSize="10" page="1" pageScale="1" pageWidth="1780" pageHeight="680">
       <root>
-        <UserObject label="" drawmeMotion="{&quot;loop&quot;:true,&quot;hold&quot;:1800,&quot;steps&quot;:[{&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;2&quot;,&quot;3&quot;],&quot;duration&quot;:400},{&quot;effect&quot;:&quot;popIn&quot;,&quot;cells&quot;:[&quot;4&quot;],&quot;duration&quot;:400},{&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;10&quot;],&quot;duration&quot;:600},{&quot;effect&quot;:&quot;popIn&quot;,&quot;cells&quot;:[&quot;5&quot;],&quot;duration&quot;:400},{&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;11&quot;],&quot;duration&quot;:600},{&quot;effect&quot;:&quot;popIn&quot;,&quot;cells&quot;:[&quot;6&quot;],&quot;duration&quot;:400},{&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;12&quot;],&quot;duration&quot;:600},{&quot;effect&quot;:&quot;popIn&quot;,&quot;cells&quot;:[&quot;7&quot;],&quot;duration&quot;:400},{&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;13&quot;],&quot;duration&quot;:600},{&quot;effect&quot;:&quot;popIn&quot;,&quot;cells&quot;:[&quot;8&quot;],&quot;duration&quot;:400},{&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;14&quot;],&quot;duration&quot;:600},{&quot;effect&quot;:&quot;popIn&quot;,&quot;cells&quot;:[&quot;9&quot;],&quot;duration&quot;:400},{&quot;effect&quot;:&quot;highlight&quot;,&quot;cells&quot;:[&quot;7&quot;],&quot;duration&quot;:650},{&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;15&quot;],&quot;duration&quot;:600},{&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;15&quot;],&quot;duration&quot;:650},{&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;16&quot;],&quot;duration&quot;:600},{&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;16&quot;],&quot;duration&quot;:650},{&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;17&quot;],&quot;duration&quot;:600},{&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;17&quot;],&quot;duration&quot;:650},{&quot;effect&quot;:&quot;highlight&quot;,&quot;cells&quot;:[&quot;4&quot;],&quot;duration&quot;:650}]}" id="0"><mxCell/></UserObject>
+        <UserObject label="" drawmeMotion="[&quot;drawmeMotion/2&quot;,{&quot;loop&quot;:true,&quot;hold&quot;:1900,&quot;loopFade&quot;:480,&quot;steps&quot;:[
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;2&quot;,&quot;3&quot;],&quot;duration&quot;:450},
+          {&quot;effect&quot;:&quot;wait&quot;,&quot;duration&quot;:350},
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;4&quot;],&quot;duration&quot;:450},
+          {&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;10&quot;],&quot;duration&quot;:720,&quot;ease&quot;:&quot;easeIn&quot;},
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;5&quot;],&quot;duration&quot;:460,&quot;delay&quot;:-300},
+          {&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;11&quot;],&quot;duration&quot;:680,&quot;ease&quot;:&quot;easeIn&quot;},
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;6&quot;],&quot;duration&quot;:450,&quot;delay&quot;:-250},
+          {&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;12&quot;],&quot;duration&quot;:680,&quot;ease&quot;:&quot;easeIn&quot;},
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;7&quot;],&quot;duration&quot;:450,&quot;delay&quot;:-250},
+          {&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;13&quot;,&quot;14&quot;],&quot;duration&quot;:700,&quot;stagger&quot;:100,&quot;ease&quot;:&quot;easeIn&quot;},
+          {&quot;effect&quot;:&quot;fadeIn&quot;,&quot;cells&quot;:[&quot;8&quot;,&quot;9&quot;],&quot;duration&quot;:450,&quot;stagger&quot;:100,&quot;delay&quot;:-300},
+          {&quot;effect&quot;:&quot;wait&quot;,&quot;duration&quot;:400},
+          {&quot;effect&quot;:&quot;highlight&quot;,&quot;cells&quot;:[&quot;7&quot;,&quot;13&quot;],&quot;duration&quot;:540,&quot;sustain&quot;:true,&quot;glowRadius&quot;:8},
+          {&quot;effect&quot;:&quot;wait&quot;,&quot;duration&quot;:350},
+          {&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;13&quot;],&quot;duration&quot;:1450,&quot;dots&quot;:3},
+          {&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;14&quot;],&quot;duration&quot;:700},
+          {&quot;effect&quot;:&quot;wait&quot;,&quot;duration&quot;:350},
+          {&quot;effect&quot;:&quot;release&quot;,&quot;cells&quot;:[&quot;7&quot;,&quot;13&quot;],&quot;duration&quot;:350},
+          {&quot;effect&quot;:&quot;wait&quot;,&quot;duration&quot;:350},
+          {&quot;effect&quot;:&quot;drawIn&quot;,&quot;cells&quot;:[&quot;15&quot;,&quot;16&quot;,&quot;17&quot;],&quot;duration&quot;:760,&quot;stagger&quot;:120,&quot;ease&quot;:&quot;easeIn&quot;},
+          {&quot;effect&quot;:&quot;wait&quot;,&quot;duration&quot;:400},
+          {&quot;effect&quot;:&quot;travel&quot;,&quot;cells&quot;:[&quot;15&quot;,&quot;16&quot;,&quot;17&quot;],&quot;route&quot;:&quot;chain&quot;,&quot;duration&quot;:1800}
+        ]}]" id="0"><mxCell/></UserObject>
         <mxCell id="1" parent="0"/>
         <mxCell id="2" value="User login · request &amp; token return" style="text;html=1;align=left;verticalAlign=middle;fontFamily=Helvetica;fontSize=28;fontColor=#F8FAFC;fontStyle=1;" vertex="1" parent="1">
           <mxGeometry x="40" y="40" width="900" height="50" as="geometry"/>

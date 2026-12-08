@@ -1,16 +1,11 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { inflateRawSync, inflateSync } from "node:zlib";
-import { DOMParser } from "@xmldom/xmldom";
 import { describe, expect, it } from "vitest";
 import type { DomEl } from "../src/dom";
-import { DEFAULT_DARK_ACCENT, analyzeStoredMotion, compileMotion, motionCells, parseMotionSpec, selectPage, type MotionSpec } from "../src/motion";
-import { sampleFrames } from "../src/storyboard";
+import { analyzeStoredMotion, compileMotion, motionCells, parseMotionSpec, selectPage, type MotionSpec } from "../src/motion";
 import { AUTOMATIC_CORRECTION_LIMIT } from "../src/workflow";
-
-function parseXml(xml: string) {
-  return new DOMParser().parseFromString(xml, "text/xml");
-}
+import { cellReduced, cellTrack, cssText, elements, parseXml, reducedCss, shaftRevealTracks, storedMotion } from "./motion-artifacts";
 
 function cellsById(doc: ReturnType<typeof parseXml>) {
   return new Map(Array.from(doc.getElementsByTagName("mxCell")).map((cell) => [cell.getAttribute("id"), cell]));
@@ -132,9 +127,7 @@ describe("documentation examples", () => {
     expect(flow.label("legend-prep")).toBe("Authoring");
     expect(flow.label("legend-quality")).toBe("Quality");
     expect(flow.label("legend-delivery")).toBe("Delivery");
-    const motion = analyzeStoredMotion(orders.model)?.compiled;
-    expect(motion?.dots.length).toBeGreaterThan(0);
-    expect(motion?.dots.every((dot) => dot.color === DEFAULT_DARK_ACCENT)).toBe(true);
+    expect(cellsById(pngGraph(readFileSync(resolve("example/event-driven-orders.drawio.png")))).size).toBe(orders.cells.size);
   });
 
   it("models AWS subscriptions, queue consumers and SQS redrive accurately", () => {
@@ -154,43 +147,147 @@ describe("documentation examples", () => {
     }
   });
 
-  it("reveals order components before their connectors and finishes with everything visible", () => {
-    const { cells, model } = example("event-driven-orders");
-    const analysis = analyzeStoredMotion(model);
-    expect(analysis?.errors).toEqual([]);
-    expect(analysis?.spec?.steps).toHaveLength(12);
-    const motion = analysis?.compiled;
-    expect(motion).toBeTruthy();
-    if (!motion) throw new Error("Order example must have valid stored motion");
-    expect(motion.loop).toBe(true);
-    expect(motion.durationMs).toBeLessThan(15_000);
-    for (const frame of motion.frames) {
-      for (const id of motion.targetCellIds) {
-        const cell = cells.get(id);
-        if (cell?.getAttribute("edge") !== "1" || frame.opacity.get(id) !== 1) continue;
-        for (const endpoint of ["source", "target"]) {
-          expect(frame.opacity.get(cell.getAttribute(endpoint) ?? "") ?? 1, `${frame.label}: ${id} ${endpoint}`).toBe(1);
-        }
-      }
-    }
-    const finalFrame = motion.frames.at(-1);
-    for (const id of motion.targetCellIds) expect(finalFrame?.opacity.get(id)).toBe(1);
+});
+
+const showcases = [
+  { path: "example/event-driven-orders", focus: undefined, chains: [["e-submit", "e-invoke", "e-commit"]] },
+  { path: "diagrams/login-flow", focus: { connector: "10", entry: "5" }, chains: [["10", "11", "12"], ["15", "16", "17"]] },
+];
+const entrance = new Set(["fadeIn", "popIn", "slideIn"]);
+interface AuthoredStep { effect: string; cells?: string[]; delay?: number; route?: string; }
+interface ScheduleAnchor { start: number; duration: number; stagger: number; step: AuthoredStep; }
+
+function graphSignature(doc: ReturnType<typeof parseXml>) {
+  return elements(doc, "mxCell").flatMap((cell) => {
+    if (cell.getAttribute("vertex") !== "1" && cell.getAttribute("edge") !== "1") return [];
+    const id = cell.getAttribute("id") || (cell.parentNode as typeof cell).getAttribute("id");
+    const fields = ["vertex", "edge", "parent", "source", "target", "value", "style"].map((key) => cell.getAttribute(key));
+    // Native serialization drops default zero coordinates and may move a
+    // named label offset before the route array. Route waypoint order matters.
+    const xy = (el: typeof cell) => [Number(el.getAttribute("x")), Number(el.getAttribute("y"))];
+    const geometry = elements(cell, "mxGeometry").map((geom) => [...xy(geom), ...["width", "height", "relative"].map((key) => geom.getAttribute(key))]);
+    const points = elements(cell, "mxPoint");
+    const waypoints = points.filter((p) => !p.hasAttribute("as")).map(xy);
+    const namedPoints = new Map(points.filter((p) => p.hasAttribute("as")).map((p) => [p.getAttribute("as"), xy(p)]));
+    return [[id, { fields, geometry, waypoints, namedPoints }] as const];
+  });
+}
+
+function checkEmbeddedGraph(source: ReturnType<typeof parseXml>, exported: ReturnType<typeof parseXml>) {
+  expect(storedMotion(exported)).toEqual(storedMotion(source));
+  expect(new Map(graphSignature(exported))).toEqual(new Map(graphSignature(source)));
+}
+
+function authoredOverlap(anchors: ScheduleAnchor[], focus?: { connector: string; entry: string }) {
+  const draws = anchors.filter(({ step }) => step.effect === "drawIn")
+    .flatMap((anchor) => (anchor.step.cells ?? []).map((id, i) => ({ id, start: anchor.start + i * anchor.stagger, end: anchor.start + i * anchor.stagger + anchor.duration })));
+  const entries = anchors.filter(({ step }) => entrance.has(step.effect) && (step.delay ?? 0) < 0)
+    .flatMap((anchor) => (anchor.step.cells ?? []).map((id, i) => ({ id, start: anchor.start + i * anchor.stagger })));
+  for (const entry of entries) {
+    if (focus && focus.entry !== entry.id) continue;
+    const draw = draws.find(({ id, start, end }) => (!focus || id === focus.connector) && start < entry.start && entry.start < end);
+    if (draw) return { entry, draw };
+  }
+  throw new Error("Stored motion never starts an offset entrance inside a connector draw");
+}
+
+function expectHeldShaft(points: ReturnType<typeof shaftRevealTracks>[number]["points"], id: string, holdStart: number, reset: number) {
+  const atHold = points.findLastIndex((point) => point.ms <= holdStart + 0.01);
+  expect(points[atHold]?.value, `${id} shaft is fully drawn at the start of the hold`).toBe("1");
+  const beforeReset = points.findLastIndex((point) => point.ms <= reset + 0.01);
+  for (const point of points.slice(atHold, beforeReset + 1)) {
+    expect(point.value, `${id} shaft remains fully drawn before reset`).toBe("1");
+  }
+  const last = points[beforeReset], next = points[beforeReset + 1];
+  if (next && next.value !== "1" && last.ms < reset - 0.01) {
+    expect(last.ease, `${id} shaft does not retract during the hold`).toBe("step-end");
+  }
+}
+
+describe("enhanced motion showcases", () => {
+  it.each(showcases)("ships the same editable source inside both native artifacts: $path", ({ path }) => {
+    const source = parseXml(readFileSync(resolve(`${path}.drawio`), "utf8"));
+    const svg = parseXml(readFileSync(resolve(`${path}.animated.svg`), "utf8"));
+    const embedded = svg.documentElement?.getAttribute("content");
+    expect(embedded).toContain("<mxfile");
+    checkEmbeddedGraph(source, parseXml(embedded!));
+    checkEmbeddedGraph(source, pngGraph(readFileSync(resolve(`${path}.drawio.png`))));
+    const board = readFileSync(resolve(`${path}.storyboard.png`));
+    expect(board.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(board.toString("ascii", 12, 16)).toBe("IHDR");
+    expect(board.readUInt32BE(16)).toBeGreaterThan(0);
+    expect(board.readUInt32BE(20)).toBeGreaterThan(0);
   });
 
-  it("ships standalone SVG motion matching the stored source, with a reduced-motion fallback", () => {
-    const { model } = example("event-driven-orders");
-    const motion = analyzeStoredMotion(model)?.compiled;
-    if (!motion) throw new Error("Order example must have valid stored motion");
-    const svg = readFileSync(resolve("example", "event-driven-orders.animated.svg"), "utf8");
-    const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
-    const styles = Array.from(doc.getElementsByTagName("style")).map((style) => style.textContent).join("\n");
-    expect(styles).toContain(motion.css);
-    expect(styles).toContain("prefers-reduced-motion: reduce");
-    expect(doc.getElementsByTagName("animateMotion")).toHaveLength(motion.dots.length);
-    const renderedCells = new Set(Array.from(doc.getElementsByTagName("g")).map((group) => group.getAttribute("data-cell-id")));
-    for (const id of motion.targetCellIds) expect(renderedCells.has(id), id).toBe(true);
-    expect(doc.documentElement?.getAttribute("content")).toContain("<mxfile");
-    expect(doc.documentElement?.getAttribute("style")).toContain("background: #0B1220");
+  it.each(showcases)("ships connector glow that can extend beyond the reveal mask: $path", ({ path }) => {
+    const svg = parseXml(readFileSync(resolve(`${path}.animated.svg`), "utf8"));
+    const accents = elements(svg, "g").filter((group) => group.hasAttribute("data-drawme-focus"));
+    const clipped = accents.filter((group) => group.hasAttribute("mask")).map((group) => group.getAttribute("data-drawme-focus"));
+    expect(clipped, "a reveal mask must not clip the glow filter").toEqual([]);
+    expect(accents.some((group) => elements(group, "path").some((shaft) => shaft.hasAttribute("mask")))).toBe(true);
+  });
+
+  it.each(showcases)("renders authored overlap and a complete pre-reset/reduced final state: $path", ({ path, focus, chains }) => {
+    const source = parseXml(readFileSync(resolve(`${path}.drawio`), "utf8"));
+    const model = selectPage(source.documentElement as unknown as DomEl).model;
+    const analysis = analyzeStoredMotion(model);
+    expect(analysis?.errors).toEqual([]);
+    const compiled = analysis?.compiled;
+    if (!compiled) throw new Error("Showcase is missing valid stored motion");
+    const stored = storedMotion(source);
+    expect(Array.isArray(stored) && stored[0], "stored enhanced tag").toBe("drawmeMotion/2");
+    const { steps } = (stored as [string, { steps: AuthoredStep[] }])[1];
+    expect(steps.some((step) => step.effect === "travel" && step.route === "chain" && chains.some((chain) => chain.join("|") === step.cells?.join("|")))).toBe(true);
+    // Use only lightweight source schedule anchors for the comparison. The
+    // committed render is inspected separately, rather than compared to emitted
+    // CSS produced again by the same compiler.
+    const { timeline } = compiled as typeof compiled & { timeline: { steps: ScheduleAnchor[]; fadeMs: number } };
+    const { entry, draw } = authoredOverlap(timeline.steps, focus);
+    expect(compiled.loop).toBe(true);
+    expect(compiled.durationMs).toBeLessThan(15_000);
+    expect(timeline.fadeMs).toBeGreaterThan(0);
+
+    const svg = parseXml(readFileSync(resolve(`${path}.animated.svg`), "utf8"));
+    const styles = cssText(svg);
+    const entryTrack = cellTrack(styles, entry.id, "opacity");
+    expect(entryTrack).toMatchObject({ ms: compiled.durationMs, infinite: true });
+    const start = entryTrack.points.find((point, i, points) => point.value === "0" && Number(points[i + 1]?.value) > 0);
+    expect(start?.ms).toBeCloseTo(entry.start, 1);
+    const reset = compiled.durationMs - timeline.fadeMs;
+    const drawn = new Set(steps.filter((step) => step.effect === "drawIn").flatMap((step) => step.cells ?? []));
+    for (const id of drawn) {
+      for (const track of shaftRevealTracks(svg, styles, id)) {
+        expect(track, `${id} shaft timing and reduced fallback`).toMatchObject({ ms: compiled.durationMs, infinite: true, fallback: "1" });
+        expect(track.reducedAnimation ?? "none", `${id} shaft is static in reduced motion`).toMatch(/^none(?:\s*!important)?$/);
+        expectHeldShaft(track.points, id, compiled.sequenceMs, reset);
+        if (id !== draw.id) continue;
+        const from = track.points.findIndex((point, i, points) => point.value === "0" && points[i + 1]?.value === "1");
+        expect(from, `${id} has a rendered 0→1 reveal interval`).toBeGreaterThanOrEqual(0);
+        const renderedStart = track.points[from], renderedEnd = track.points[from + 1];
+        expect(start!.ms, `entrance begins after ${id} starts drawing`).toBeGreaterThan(renderedStart.ms);
+        expect(start!.ms, `entrance begins before ${id} finishes drawing`).toBeLessThan(renderedEnd.ms);
+        expect(renderedStart.ms, `${id} shaft starts drawing at the authored time`).toBeCloseTo(draw.start, 1);
+        expect(renderedEnd.ms, `${id} shaft finishes drawing at the authored time`).toBeCloseTo(draw.end, 1);
+        expect(renderedStart.ease ?? "linear", `${id} shaft interpolates rather than stepping`).toMatch(/^(?:linear$|cubic-bezier\()/);
+      }
+    }
+    const graph = cellsById(source);
+    const groupIds = new Set(elements(svg, "g").map((group) => group.getAttribute("data-cell-id")));
+    for (const id of compiled.targetCellIds) expect(groupIds.has(id), id).toBe(true);
+    expect(entryTrack.points.some(({ ms, value }) => Math.abs(ms - reset) < 0.02 && value === "1"), "entry stays visible until the fade begins").toBe(true);
+    for (const id of new Set(steps.filter((step) => entrance.has(step.effect)).flatMap((step) => step.cells ?? []))) {
+      if (graph.get(id)?.getAttribute("vertex") !== "1") continue;
+      const opacity = cellTrack(styles, id, "opacity");
+      const atReset = opacity.points.filter((point) => point.ms <= reset + 0.01).at(-1);
+      expect(atReset?.value, `${id} is fully visible before reset`).toBe("1");
+      expect(cellReduced(styles, id, "opacity"), `${id} is fully visible in reduced motion`).toMatch(/^1\s*!important$/);
+    }
+    expect(entryTrack.points.at(-1)?.value).toBe("0");
+    expect(elements(svg, "animateMotion").length).toBeGreaterThan(0);
+    expect(reducedCss(styles)).toMatch(/animation:\s*none\s*!important/);
+    expect(reducedCss(styles)).toMatch(/display:\s*none\s*!important/);
+    expect(svg.documentElement?.getAttribute("style")).toContain(`background: ${model.getAttribute("background")}`);
+    expect(elements(svg, "script")).toHaveLength(0);
   });
 });
 
@@ -219,19 +316,23 @@ describe("documented motion limits and storyboard sampling", () => {
     expect("Sample visual batches, not one frame per step; 0.5 ms is valid").not.toMatch(framePerStep);
     expect("A positive duration up to 60,000 ms, including 0.5 ms, is valid").not.toMatch(oneMsFloor);
   });
-  it.each(motionDocs)("describes valid numeric intervals and visual batches in %s", (path, heading) => {
+  it.each(motionDocs)("describes valid numeric intervals and bounded storyboard sampling in %s", (path, heading) => {
     const text = (readFileSync(path, "utf8").match(heading)?.[1] ?? "").replace(/[`*]/g, "").replace(/\s+/g, " ");
-    expect(text).toMatch(/\b200\s+steps\b/i);
-    expect(text).toMatch(/\b60[,_ ]?000\s*ms\b/i);
+    expect(text).toMatch(/\b200\s+(?:ordered motion\s+)?steps\b/i);
     expect(text).toMatch(/\b300[,_ ]?000\s*ms\b/i);
-    expect(text).toMatch(/0\.5\s*ms|0\s*<\s*duration|positive duration|duration.{0,40}(?:positive|(?:above|greater than) (?:zero|0)|nonzero|>\s*0)/i);
+    expect(text).toMatch(/0\.5\s*ms|0\s*<\s*duration|positive (?:fractional visual )?durations?|duration.{0,40}(?:positive|(?:above|greater than) (?:zero|0)|nonzero|>\s*0)/i);
     expect(text).not.toMatch(oneMsFloor);
-    expect(text).toMatch(/\b(?:at most|up to)\s+12\s+(?:captioned\s+)?(?:frames|tiles|visual batch ends)\b/i);
-    expect(text).toMatch(/\bfirst\b[^.]{0,80}\blast\b/i);
-    expect(text).toMatch(/wait[^.]*(?:no|without|omit|skip)[^.]*(?:frame|tile)|(?:frames?|tiles?)[^.]*(?:skip|omit|exclude)[^.]*wait/i);
-    expect(text).toMatch(/parallel[^.]*(?:one|same|single|share)[^.]*(?:frame|tile|batch)|(?:one|single)[^.]*(?:frame|tile)[^.]*parallel/i);
+    expect(text).toMatch(/\b(?:at most|up to)\s+12\s+(?:(?:captioned|selected)\s+)?(?:frames|tiles)\b/i);
+    expect(text).toMatch(/mid-step|midpoints/i);
     expect(text).toMatch(/dim[^.]*fadeIn|fadeIn[^.]*dim/i);
     expect(text).not.toMatch(framePerStep);
+    if (path === "docs/reference.md") {
+      expect(text).toMatch(/\b60[,_ ]?000\s*ms\b/i);
+      expect(text).toMatch(/\bfirst\b[^.]{0,80}\blast\b/i);
+      expect(text).toMatch(/wait[^.]*(?:no|without|omit|skip)[^.]*(?:candidate|frame|tile)|(?:frames?|tiles?)[^.]*(?:skip|omit|exclude)[^.]*wait/i);
+    } else {
+      expect(text).toContain("(../../docs/reference.md#drawio_animate)");
+    }
   });
 
   it("takes 200 steps but not 201 and caps hold, stagger, and wait/visual durations at 60000 ms", () => {
@@ -249,22 +350,18 @@ describe("documented motion limits and storyboard sampling", () => {
     expect(invalid).toMatch(/wait.*duration.*60000/i);
   });
 
-  it("applies the 300000 ms ceiling before hold and samples at most 12 visual batch ends", () => {
+  it("applies the 300000 ms ceiling before hold", () => {
     const steps: MotionSpec["steps"] = Array.from({ length: 15 }, (_, i) => ({ ...visual(i % 2 ? "fadeIn" : "dim"), duration: 20_000 }));
     const result = checkMotion({ steps, hold: 1 });
     expect(result.errors).toEqual([]);
     const motion = result.compiled!;
+    expect(motion.sequenceMs).toBe(300_000);
     expect(motion.durationMs).toBe(300_001);
-    expect(motion.frames).toHaveLength(15);
-    const sampled = sampleFrames(motion.frames);
-    expect(sampled).toHaveLength(12);
-    expect(sampled[0]?.time).toBe(20_000);
-    expect(sampled.at(-1)?.time).toBe(300_000);
     const extended = [...steps, { effect: "wait" as const, duration: 1 }];
     expect(checkMotion({ steps: extended }).errors.join(" ")).toMatch(/maximum 300000|at most 300000/i);
   });
 
-  it("accepts 0.5 ms visual effects and dim-to-fade, batches parallel steps and omits waits from the frames", () => {
+  it("accepts 0.5 ms parallel effects and preserves the actual dim-to-fade interval across waits", () => {
     const steps = (wait: number): MotionSpec["steps"] => [
       visual("dim"),
       { effect: "highlight", cells: [cells[1]], duration: 0.5, parallel: true },
@@ -275,7 +372,12 @@ describe("documented motion limits and storyboard sampling", () => {
       const { compiled, errors } = checkMotion({ steps: steps(wait), hold: 0 });
       expect(errors).toEqual([]);
       expect(compiled?.sequenceMs).toBe(wait + 1);
-      expect(compiled?.frames.map((frame) => [frame.time, frame.opacity.get(cells[0])])).toEqual([[0.5, 0.25], [wait + 1, 1]]);
+      const opacity = cellTrack(compiled!.css, cells[0], "opacity");
+      expect(opacity.points).toEqual(expect.arrayContaining([
+        expect.objectContaining({ ms: 0.5, value: "0.25" }),
+        expect.objectContaining({ ms: wait + 0.5, value: "0.25" }),
+        expect.objectContaining({ ms: wait + 1, value: "1" }),
+      ]));
     }
     expect(checkMotion({ steps: [{ ...visual("dim"), duration: 0 }] }).errors.join(" ")).toMatch(/duration/i);
   });

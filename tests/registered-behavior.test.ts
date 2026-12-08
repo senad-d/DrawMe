@@ -1,267 +1,17 @@
-import { ChildProcess, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { existsSync } from "node:fs";
+import { copyFile, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { crc32, deflateSync } from "node:zlib";
-import { resizeImage, SessionManager, type ExtensionAPI, type ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import { DOMParser, XMLSerializer, type Element } from "@xmldom/xmldom";
 import { Value } from "typebox/value";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { checkEditedJourneySvg, parseXml, storedMotion } from "./motion-artifacts";
+import { boardTiles, cellByLabel, styleValue } from "./registered-board";
+import {
+  assertFailure, assertImage, assertTextOnly, boardInputs, digest, graph, host, journeyPage, motion, register, renderer,
+  renderCount, sandbox, session, spawnMock, text, useRaster, useRendererVersion, xml, type Result,
+} from "./registered-fixture";
 
-// Only the operating-system boundaries are doubled. Tool implementations, filesystem
-// publication, and Pi's model-context projection run without substitutes.
-vi.mock("node:child_process", async (original) => ({ ...await original<typeof import("node:child_process")>(), spawn: vi.fn() }));
-vi.mock("node:os", async (original) => ({ ...await original<typeof import("node:os")>(), platform: () => "darwin" }));
-vi.mock("node:fs", async (original) => {
-  const fs = await original<typeof import("node:fs")>();
-  return { ...fs, renameSync: vi.fn(fs.renameSync) };
-});
-
-const spawnMock = vi.mocked(spawn);
-const renameMock = vi.mocked(renameSync);
-const repo = process.cwd();
 const orders = fileURLToPath(new URL("../example/event-driven-orders.drawio", import.meta.url));
-const privateMarker = "drawme-fixture-private-marker";
-const red = png(8, 4, 240);
-const blue = png(8, 4, 20);
-const oversized = png(2001, 4, 90);
-const motion = [{ effect: "fadeOut", cells: ["a"], duration: 250 }];
-let sandbox: string, host: string, session: string, renderer: string;
-let version: string | undefined, raster: Buffer, noisy: boolean;
-let renderCount: number, nextPid: number;
-let hold: ReturnType<typeof renderBarrier> | undefined;
-let active: Map<number, (signal: Signal) => void>;
-const text = (result: Result) => result.content[0]?.type === "text" ? result.content[0].text : "";
-const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
-const xml = (s: string) => new DOMParser().parseFromString(s, "text/xml");
-const escapeXml = (s: string) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
-const arg = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
-
-type Tool = Parameters<ExtensionAPI["registerTool"]>[0];
-type Command = Parameters<ExtensionAPI["registerCommand"]>[1];
-type Result = Awaited<ReturnType<Tool["execute"]>>;
-type SessionToolDetails = Extract<Parameters<SessionManager["appendMessage"]>[0], { role: "toolResult" }>["details"];
-type Model = "vision" | "text" | "unknown";
-type Signal = NonNullable<Parameters<ChildProcess["kill"]>[0]>;
-
-function graph(label: string, { broken = false, flow = false } = {}) {
-  const pages = [label, "PageTwoControl"].map((name, i) => `<diagram id="p${i + 1}" name="${name}">
-    <mxGraphModel page="1" pageWidth="640" pageHeight="480"><root><mxCell id="0"/><mxCell id="1" parent="0"/>
-    <mxCell id="a" parent="1" vertex="1" value="${name}"><mxGeometry x="20" y="20" width="80" height="30" as="geometry"/></mxCell>
-    <mxCell id="b" parent="1" vertex="1" value="End"><mxGeometry x="210" y="20" width="70" height="30" as="geometry"/></mxCell>
-    <mxCell id="e" parent="1" edge="1" source="a" target="${broken ? "host-only-dangling" : "b"}" style="${flow ? "flowAnimation=1;" : ""}"><mxGeometry relative="1" as="geometry"/></mxCell>
-    </root></mxGraphModel></diagram>`);
-  return `<mxfile>${pages.join("")}</mxfile>`;
-}
-
-function png(width: number, height: number, color: number) {
-  const chunk = (name: string, data = Buffer.alloc(0)) => {
-    const kind = Buffer.from(name);
-    const header = Buffer.alloc(4), check = Buffer.alloc(4);
-    header.writeUInt32BE(data.length);
-    check.writeUInt32BE(crc32(Buffer.concat([kind, data])));
-    return Buffer.concat([header, kind, data, check]);
-  };
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr.set([8, 2], 8); // RGB with real zlib-compressed filter-0 scanlines.
-  const stride = 1 + width * 3, rows = Buffer.alloc(stride * height, color);
-  for (let y = 0; y < height; y++) rows[y * stride] = 0;
-  return Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(rows)), chunk("IEND")]);
-}
-
-function produce(args: string[]) {
-  const output = arg(args, "-o");
-  const input = args[args.indexOf("-o") + 2];
-  const source = readFileSync(input, "utf8");
-  if (input.endsWith(".mmd")) {
-    writeFileSync(output, graph(source.match(/\b(?:HOST|SESSION|INLINE)\b/)?.[0] ?? "UnknownMermaidInput"));
-    return;
-  }
-  const doc = xml(source);
-  if (args.includes("--layout")) {
-    doc.getElementsByTagName("mxGeometry")[0].setAttribute("x", "120");
-    writeFileSync(output, new XMLSerializer().serializeToString(doc));
-  } else if (arg(args, "-f") === "svg") {
-    // Match the native renderer's permissive behavior; DrawMe must reject
-    // invalid public indices *before* they can render the wrong page.
-    const pages = doc.getElementsByTagName("diagram");
-    const index = args.includes("--page-index") ? Math.trunc(Number(arg(args, "--page-index"))) : 1;
-    const page = pages[Math.min(pages.length - 1, Math.max(0, index - 1))];
-    const cells = Array.from(page.getElementsByTagName("mxCell"), (cell) => {
-      const id = cell.getAttribute("id") || (cell.parentNode as Element | null)?.getAttribute("id") || "";
-      const label = cell.getAttribute("value") || "";
-      const flow = cell.getAttribute("style")?.includes("flowAnimation=1;");
-      return `<g data-cell-id="${escapeXml(id)}"><text>${escapeXml(label)}</text><path d="M20 20L40 40"${flow ? ' style="animation: fixture-flow 1s linear infinite"' : ""}/></g>`;
-    });
-    writeFileSync(output, `<svg xmlns="http://www.w3.org/2000/svg" width="300px" height="100px" viewBox="0 0 300 100">${cells.join("")}</svg>`);
-  } else {
-    // Export only what these tests request; native byte policies have their own suite.
-    if (arg(args, "-f") !== "png" || args.includes("-e")) throw new Error("fixture expected an unembedded PNG");
-    writeFileSync(output, raster);
-  }
-}
-
-function latch() {
-  let release!: () => void;
-  const wait = new Promise<void>((resolve) => { release = resolve; });
-  return { wait, release };
-}
-
-function renderBarrier() {
-  const entered = latch(), resume = latch();
-  return { entered: entered.wait, enter: entered.release, resume: resume.wait, release: resume.release, signals: [] as Signal[] };
-}
-
-function installProcessFixture() {
-  const realKill = process.kill;
-  vi.spyOn(process, "kill").mockImplementation((pid, signal = "SIGTERM") => {
-    const stop = active.get(Math.abs(pid));
-    if (!stop) return realKill(pid, signal);
-    if (signal !== 0) stop(signal as Signal);
-    return true;
-  });
-  spawnMock.mockReset().mockImplementation((bin, argv) => {
-    const args = Array.isArray(argv) ? argv : [];
-    const child = Object.assign(new ChildProcess(), { pid: nextPid++, stdout: new PassThrough(), stderr: new PassThrough() });
-    let exited = false;
-    const finish = (code: number | null, signal: string | number | null = null) => {
-      if (exited) return;
-      exited = true;
-      active.delete(child.pid);
-      child.stdout.end(); child.stderr.end();
-      child.emit("exit", code, signal);
-      child.emit("close", code, signal);
-    };
-    const pending = bin === renderer && args.includes("-x") ? hold : undefined;
-    if (pending) hold = undefined;
-    child.kill = (signal = "SIGTERM") => {
-      pending?.signals.push(signal);
-      queueMicrotask(() => finish(null, signal));
-      return true;
-    };
-    active.set(child.pid, child.kill);
-    queueMicrotask(async () => {
-      if (bin !== renderer && bin !== "open") {
-        child.emit("error", Object.assign(new Error(`spawn ${bin} ENOENT`), { code: "ENOENT" }));
-        finish(-2);
-        return;
-      }
-      child.emit("spawn");
-      if (bin === "open") { finish(0); return; }
-      if (args.includes("--version")) {
-        if (version) child.stdout.write(`${version}\n`);
-        finish(version ? 0 : 1);
-        return;
-      }
-      ++renderCount;
-      pending?.enter();
-      if (pending) await pending.resume;
-      if (exited) return;
-      if (noisy) {
-        for (const pipe of [child.stdout, child.stderr]) {
-          pipe.write(`${privateMarker}\n`);
-          for (let i = 0; i < 32; i++) pipe.write(`${"x".repeat(4096)}\n`);
-          pipe.write(`${privateMarker}\n`);
-        }
-        finish(17);
-      } else {
-        try { produce(args); finish(0); }
-        catch (error) { child.stderr.write(String(error)); finish(1); }
-      }
-    });
-    return child;
-  });
-}
-
-async function register(cwd = session, history = SessionManager.inMemory(cwd), idle = true) {
-  const tools = new Map<string, Tool>();
-  const commands = new Map<string, Command>();
-  const notify = vi.fn();
-  const sendUserMessage = vi.fn<ExtensionAPI["sendUserMessage"]>((_message, options) => {
-    if (!idle && !options?.deliverAs) throw new Error("Pi requires a delivery policy while streaming");
-  });
-  const pi = {
-    registerTool: (tool: Tool) => tools.set(tool.name, tool),
-    registerCommand: (name: string, command: Command) => commands.set(name, command),
-    sendUserMessage,
-  };
-  (await import("../src/index")).default(pi as unknown as ExtensionAPI);
-  const ctx = { cwd, sessionManager: history, isIdle: () => idle, ui: { notify } };
-  let sequence = 0;
-  return {
-    tools, commands, notify, sendUserMessage, history,
-    async call(name: string, params: Record<string, unknown>, model: Model = "vision", signal?: AbortSignal, id = `call-${++sequence}`) {
-      return tools.get(name)!.execute(id, params, signal, undefined, {
-        ...ctx, model: model === "unknown" ? undefined : { input: model === "vision" ? ["text", "image"] : ["text"] },
-      } as unknown as Parameters<Tool["execute"]>[4]);
-    },
-    command: (name: string, args = "") => commands.get(name)!.handler(args, ctx as unknown as ExtensionCommandContext),
-  };
-}
-
-type Registered = Awaited<ReturnType<typeof register>>;
-const preview = (pi: Registered, output?: string, pageIndex?: number, model?: Model, id?: string) =>
-  pi.call("drawio_export", { input: join(session, "same.drawio"), mode: "preview", output, pageIndex }, model, undefined, id);
-
-function assertImage(r: Result, expected: Buffer) {
-  expect(r.content).toEqual([{ type: "text", text: expect.any(String) }, { type: "image", mimeType: "image/png", data: expected.toString("base64") }]);
-  expect(r.details).toMatchObject({ imageAttached: true });
-}
-
-function assertTextOnly(r: Result) {
-  expect(r.content).toEqual([{ type: "text", text: expect.any(String) }]);
-  expect(r.details).not.toMatchObject({ imageAttached: true });
-  expect(r.details).not.toHaveProperty("previewReceipt");
-}
-
-function assertFailure(r: Result, prefix: string, reason?: RegExp) {
-  assertTextOnly(r);
-  expect(text(r).startsWith(prefix)).toBe(true);
-  expect(r.details).toMatchObject({ error: expect.any(String) });
-  if (reason) expect(text(r)).toMatch(reason);
-}
-
-function remember(pi: Registered, id: string, r: Result, content = r.content, arguments_ = { input: join(session, "same.drawio"), mode: "preview" }) {
-  // Use real Pi messages, not a stand-in whose branch and context are identical.
-  pi.history.appendMessage({ role: "user", content: "Review this diagram", timestamp: 0 });
-  pi.history.appendMessage({
-    role: "assistant", timestamp: 1, api: "openai-completions", provider: "openai", model: "local-fixture",
-    stopReason: "toolUse", content: [{ type: "toolCall", id, name: "drawio_export", arguments: arguments_ }],
-    usage: { input: 0, output: 0, totalTokens: 0, cacheRead: 0, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-  });
-  return pi.history.appendMessage({ role: "toolResult", toolName: "drawio_export", toolCallId: id, isError: false, timestamp: 2, content, details: r.details as SessionToolDetails });
-}
-
-beforeEach(async () => {
-  sandbox = await realpath(await mkdtemp(join(tmpdir(), "drawme registered ")));
-  host = join(sandbox, "host"); session = join(sandbox, "calling session"); renderer = join(sandbox, "fake drawio");
-  await Promise.all([mkdir(host), mkdir(session), writeFile(renderer, "renderer sentinel")]);
-  await Promise.all([
-    writeFile(join(host, "same.drawio"), graph("HostOnly", { broken: true })),
-    writeFile(join(session, "same.drawio"), graph("SessionOnly")),
-    writeFile(join(host, "route.mmd"), "flowchart LR\n HOST-->B"),
-    writeFile(join(session, "route.mmd"), "flowchart LR\n SESSION-->B"),
-  ]);
-  // Both cwd roots are real. Vitest's default forks isolate chdir to this test file.
-  process.chdir(host);
-  version = "32.4.1"; raster = red; noisy = false; renderCount = 0; nextPid = 900_000; hold = undefined; active = new Map();
-  vi.stubEnv("DRAWME_DRAWIO_BINARY", renderer);
-  installProcessFixture();
-});
-
-afterEach(async () => {
-  process.chdir(repo);
-  renameMock.mockReset();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-  await rm(sandbox, { recursive: true, force: true });
-});
 
 describe("registered session paths", () => {
   it("walks validate → fit → preview → final using only the calling session's same-named source", async () => {
@@ -359,218 +109,6 @@ describe("registered session paths", () => {
   });
 });
 
-describe("registered export interruption", () => {
-  it.each(["queued", "running"] as const)("aborts a %s export without publishing, retiring its preview, or blocking a successor", async (phase) => {
-    const pi = await register(), input = join(session, "same.drawio");
-    const previewPath = join(session, "same.preview.png");
-    assertImage(await preview(pi), red);
-    const final = join(session, "previous.svg"), before = '<svg xmlns="http://www.w3.org/2000/svg"/>';
-    await writeFile(final, before);
-    const signal = new AbortController();
-    const watch = vi.spyOn(signal.signal, "addEventListener");
-    const options = { input, format: "svg", output: final };
-    const barrier = hold = renderBarrier();
-    const blocker = phase === "queued" ? pi.call("drawio_export", { input, mode: "preview", output: previewPath }) : undefined;
-    const waitForRender = (operation: Promise<Result>) => Promise.race([
-      barrier.entered,
-      operation.then((result) => { throw new Error(`Expected renderer admission, got ${text(result)}`); }),
-    ]);
-    if (blocker) await waitForRender(blocker);
-    const canceled = pi.call("drawio_export", options, "vision", signal.signal);
-    try {
-      if (phase === "running") await waitForRender(canceled);
-      else {
-        // The first export holds the source. Wait for the second to subscribe to
-        // cancellation (rather than aborting before it enters the source queue).
-        await vi.waitFor(() => expect(watch.mock.calls.some(([event]) => event === "abort")).toBe(true));
-      }
-      signal.abort();
-      if (phase === "running") await vi.waitFor(() => expect(barrier.signals.length).toBeGreaterThan(0));
-      // Do not release the blocker until the queued abort has settled. Merely
-      // checking for an error after its predecessor exits misses a hung waiter.
-      let settled: PromiseSettledResult<Result> | undefined;
-      void canceled.then(
-        (value) => { settled = { status: "fulfilled", value }; },
-        (reason: unknown) => { settled = { status: "rejected", reason }; },
-      );
-      await vi.waitFor(() => expect(settled).toBeDefined());
-      expect(settled).toMatchObject({ status: "fulfilled" });
-      if (settled?.status === "fulfilled") assertFailure(settled.value, "Export failed:", /abort|cancel/i);
-      expect(await readFile(final, "utf8")).toBe(before);
-      expect(await readFile(previewPath)).toEqual(red);
-      expect(renderCount).toBe(2); // initial preview and holder, not a queued render
-    } finally {
-      barrier.release();
-      await Promise.allSettled([blocker, canceled]);
-    }
-    expect(active.size).toBe(0);
-    const next = await pi.call("drawio_export", options);
-    expect(text(next)).toMatch(/^Exported /);
-    expect(await readFile(final, "utf8")).toContain("SessionOnly");
-  });
-
-  it("returns bounded, actionable renderer failure text without private child output", async () => {
-    const pi = await register();
-    noisy = true;
-    const r = await pi.call("drawio_export", { input: join(session, "same.drawio"), format: "svg" });
-    assertFailure(r, "Export failed:", /17|exit|renderer/i);
-    const response = JSON.stringify(r);
-    expect(response.includes(privateMarker)).toBe(false);
-    expect(response.length).toBeLessThan(8192);
-    expect(renderCount).toBe(1);
-    expect(active.size).toBe(0);
-    expect(existsSync(join(session, "same.svg"))).toBe(false);
-  });
-});
-
-describe("registered preview and storyboard receipts", () => {
-  it("distinguishes text-only, vision and absent models even when the preview file is replaced", async () => {
-    const pi = await register();
-    const first = await preview(pi, undefined, undefined, "text", "text-prior");
-    assertTextOnly(first);
-    expect(first.details).toMatchObject({ imageAttached: false });
-    expect(text(first)).toMatch(/not attached/i);
-    remember(pi, "text-prior", first);
-    raster = blue;
-    const vision = await preview(pi, undefined, undefined, "vision", "vision-next");
-    assertImage(vision, blue);
-    expect.soft(text(vision)).not.toMatch(/regressed|previous .*visible/i);
-    remember(pi, "vision-next", vision);
-    const unknown = await preview(pi, undefined, undefined, "unknown");
-    assertTextOnly(unknown);
-    expect(unknown.details).toMatchObject({ imageAttached: false });
-    expect(text(unknown)).toMatch(/not attached/i);
-  });
-
-  it("compares a physical same-source/page prior image even after Pi re-encodes it", async () => {
-    const pi = await register();
-    const id = "prior-encoded", source = await realpath(join(session, "same.drawio"));
-    const first = await preview(pi, undefined, 1, "vision", id);
-    assertImage(first, red);
-    expect.soft(first.details).toMatchObject({ previewReceipt: { source, pageIndex: 1, toolCallId: id, sha256: digest(red) } });
-    const encoded = await resizeImage(red, "image/png", { maxWidth: 3, maxHeight: 3 });
-    expect(encoded).toMatchObject({ wasResized: true, width: 3 });
-    expect(encoded?.data).not.toBe(red.toString("base64"));
-    const stored = { type: "image" as const, data: encoded!.data, mimeType: encoded!.mimeType };
-    remember(pi, id, first, [first.content[0], stored]);
-    expect(pi.history.buildSessionContext().messages.at(-1)).toMatchObject({ role: "toolResult", content: [first.content[0], stored] });
-    raster = blue;
-    const next = await preview(pi, undefined, 1);
-    assertImage(next, await readFile(join(session, "same.preview.png")));
-    expect(text(next)).toMatch(/compar/i);
-    expect(text(next)).toMatch(/regressed/i);
-  });
-
-  it.each(["different page", "different source", "different session", "abandoned branch", "compacted away", "omitted by context edit", "replaced by context edit"] as const)(
-    "does not compare a non-comparable prior image (%s)", async (case_) => {
-      let pi = await register();
-      const output = join(session, "same.preview.png"), id = "non-comparable";
-      if (case_ === "different source") await copyFile(join(session, "same.drawio"), join(session, "other.drawio"));
-      const first = case_ === "different source"
-        ? await pi.call("drawio_export", { input: join(session, "other.drawio"), output, mode: "preview" }, "vision", undefined, id)
-        : await preview(pi, output, 1, "vision", id);
-      assertImage(first, red);
-      const start = pi.history.appendMessage({ role: "user", content: "Keep an alternative branch", timestamp: 0 });
-      const original = remember(pi, id, first, first.content, { input: join(session, case_ === "different source" ? "other.drawio" : "same.drawio"), mode: "preview" });
-      if (case_ === "different session") pi = await register();
-      if (case_ === "abandoned branch") pi.history.branch(start);
-      if (case_ === "compacted away") {
-        const kept = pi.history.appendMessage({ role: "user", content: "Resume review without the old image", timestamp: 3 });
-        pi.history.appendCompaction("Diagram reviewed earlier", kept, 500);
-        expect(pi.history.getEntry(original)).toBeDefined();
-        expect(pi.history.buildSessionContext().messages.some((message) => message.role === "toolResult")).toBe(false);
-      }
-      if (case_ === "omitted by context edit") pi.history.appendContextEdit(original, null);
-      if (case_ === "replaced by context edit") {
-        const substitute = { type: "image" as const, data: blue.toString("base64"), mimeType: "image/png" };
-        pi.history.appendContextEdit(original, { content: [first.content[0], substitute] });
-        expect(pi.history.buildSessionContext().messages.at(-1)).toMatchObject({ toolCallId: id, details: first.details, content: [first.content[0], substitute] });
-      }
-      raster = blue;
-      const current = await preview(pi, output, case_ === "different page" ? 2 : 1);
-      assertImage(current, blue);
-      expect(text(current)).not.toMatch(/regressed|previous .*visible/i);
-    },
-  );
-
-  it.each(["substituted PNG", "directory"] as const)("resolves a %s at the published preview path as a text-only failure", async (kind) => {
-    const pi = await register(), output = join(session, "interposed.png");
-    const original = (await vi.importActual<typeof import("node:fs")>("node:fs")).renameSync;
-    let interposed = false;
-    renameMock.mockImplementation((from, to) => {
-      original(from, to);
-      if (to !== output) return;
-      // Let the synchronous commit finish, then model the path changing before
-      // the handler can read the newly committed image for the attachment.
-      queueMicrotask(() => {
-        interposed = true;
-        unlinkSync(output);
-        if (kind === "directory") mkdirSync(output);
-        else writeFileSync(output, blue);
-      });
-    });
-    const result = await preview(pi, output);
-    expect(interposed).toBe(true);
-    assertFailure(result, "Export failed:");
-    expect(text(result)).not.toMatch(/image attached below/i);
-  });
-
-  it("retires tracked preview files across pages and final export, but not transcript images or pre-restart files", async () => {
-    const pi = await register();
-    const p1 = join(session, "p1.png"), p2 = join(session, "p2.png"), before = join(session, "before-restart.png"), after = join(session, "after-restart.png");
-    const first = await preview(pi, p1, 1, "vision", "page-one");
-    assertImage(first, red);
-    remember(pi, "page-one", first);
-    raster = blue;
-    const second = await preview(pi, p2, 2, "vision", "page-two");
-    assertImage(second, blue);
-    remember(pi, "page-two", second);
-    expect.soft(text(second)).not.toMatch(/regressed|previous .*visible/i);
-    expect(existsSync(p1)).toBe(false);
-    expect(await readFile(p2)).toEqual(blue);
-    const final = () => ({ input: join(session, "same.drawio"), format: "svg" });
-    expect(text(await pi.call("drawio_export", final()))).toMatch(/^Exported /);
-    expect(existsSync(p2)).toBe(false);
-    expect(pi.history.buildSessionContext().messages.filter((message) => message.role === "toolResult").map((message) => message.content[1])).toEqual([first.content[1], second.content[1]]);
-    // Start fresh at the extension and library module level. Keep the actual Pi
-    // session; it can still have comparable images when artifact tracking is gone.
-    const last = await preview(pi, before, 1, "vision", "before-restart");
-    assertImage(last, blue);
-    remember(pi, "before-restart", last);
-    vi.resetModules();
-    const restarted = await register(session, pi.history);
-    raster = red;
-    const latest = await preview(restarted, after, 1);
-    assertImage(latest, red);
-    expect.soft(text(latest)).toMatch(/regressed/i);
-    expect(text(await restarted.call("drawio_export", final()))).toMatch(/^Exported /);
-    expect(existsSync(after)).toBe(false);
-    expect(await readFile(before)).toEqual(blue);
-  });
-
-  it.each([ ["vision", false], ["vision", true], ["text", true] ] as const)(
-    "reports a committed storyboard truthfully for %s (oversized: %s)", async (model, tooLarge) => {
-      const pi = await register(), input = join(session, "same.drawio"), board = join(session, "same.storyboard.png");
-      raster = tooLarge ? oversized : red;
-      const r = await pi.call("drawio_animate", { input, steps: motion }, model);
-      expect(text(r)).toMatch(/^Animated /);
-      expect(r.details).toMatchObject({ storyboard: board, saved: true, imageAttached: !tooLarge });
-      expect((await stat(board)).isFile()).toBe(true);
-      const bytes = await readFile(board);
-      expect(bytes).toEqual(raster);
-      expect(bytes.readUInt32BE(16)).toBe(tooLarge ? 2001 : 8);
-      if (tooLarge) {
-        assertTextOnly(r);
-        expect(text(r)).toMatch(model === "text" ? /model.*(?:cannot|does not).*view|not attached.*model/i : /2000|2,000|(?:review|image|attachment) (?:size|limit)|too (?:large|wide)/i);
-      } else {
-        assertImage(r, bytes);
-      }
-      expect(text(await pi.call("drawio_export", { input, format: "svg" }))).toMatch(/^Exported /);
-      expect(await readFile(board)).toEqual(bytes);
-    },
-  );
-});
-
 describe("registered schemas, commands and diagnostics", () => {
   it("enforces public width/page and shape-limit schemas without exposing height", async () => {
     const { tools } = await register();
@@ -628,7 +166,7 @@ describe("registered schemas, commands and diagnostics", () => {
 
   it.each([["30.2.4", true], ["30.0.4", false], [undefined, false]] as const)(
     "reports the discovered capability consistently (renderer: %s)", async (fixtureVersion, capable) => {
-      version = fixtureVersion;
+      useRendererVersion(fixtureVersion);
       const pi = await register();
       await pi.command("drawme-check");
       expect(pi.notify).toHaveBeenCalledTimes(1);
@@ -675,8 +213,8 @@ describe("registered schemas, commands and diagnostics", () => {
     // before cwd anchoring lands. The next test independently pins cwd behavior.
     await Promise.all([copyFile(orders, file), copyFile(orders, join(host, input))]);
     const before = await readFile(file);
-    const stored = Array.from(xml(before.toString("utf8")).getElementsByTagName("UserObject")).find((cell) => cell.hasAttribute("drawmeMotion"))!;
-    expect(JSON.parse(stored.getAttribute("drawmeMotion")!).steps).toHaveLength(12);
+    const stored = storedMotion(xml(before.toString("utf8")));
+    expect(Array.isArray(stored) ? stored[1] : stored).toMatchObject({ steps: expect.arrayContaining([expect.objectContaining({ effect: "travel" })]) });
     await pi.command("drawme-export", `${input} animated-svg`);
     expect(pi.notify).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/Export failed:/), "error");
     const failure = String(pi.notify.mock.calls[0][0]);
@@ -704,5 +242,166 @@ describe("registered schemas, commands and diagnostics", () => {
     expect(svg).toContain("SessionNative");
     expect(svg).toContain("prefers-reduced-motion");
     expect(existsSync(join(host, basename(output)))).toBe(false);
+  });
+});
+
+const journeyInput = "journey.drawio";
+const hops = ["hop1", "hop2", "hop3"];
+type ConcreteStep = { effect: string; cells?: string[]; duration?: number; stagger?: number; parallel?: boolean; delay?: number };
+
+function copyGenerated(result: Result): ConcreteStep[] {
+  const steps = (result.details as { generatedSteps: ConcreteStep[] }).generatedSteps;
+  expect(steps?.length, "receipt contains a concrete auto draft").toBeGreaterThan(0);
+  // The model can copy JSON even when Pi projects only the text content.
+  const compact = text(result).replace(/\s/g, "");
+  const json = JSON.stringify(steps);
+  expect(compact).toContain(json);
+  return JSON.parse(compact.slice(compact.indexOf(json), compact.indexOf(json) + json.length));
+}
+
+function expectWarning(result: Result, code: string, actualMs: number, step: number | null) {
+  const warnings = (result.details as { pacingWarnings: { code: string; step: number | null; actualMs: number; message: string }[] }).pacingWarnings;
+  expect(warnings).toEqual(expect.arrayContaining([expect.objectContaining({ code, actualMs, step, message: expect.any(String) })]));
+  const warning = warnings.find((candidate) => candidate.code === code && candidate.step === step)!;
+  expect(warning.message.trim()).not.toBe("");
+  expect(text(result)).toContain(warning.message);
+}
+
+function checkEditedBoard() {
+  const tiles = boardTiles(boardInputs.at(-1)!);
+  const times = tiles.map(({ ms }) => ms);
+  expect(times).toEqual([...new Set(times)].sort((a, b) => a - b));
+  expect(tiles.length).toBeLessThanOrEqual(12);
+  const overlap = tiles.find(({ ms }) => ms === 1200);
+  if (!overlap) throw new Error("Missing the protected overlap tile at 1.2s");
+  const cdnOpacity = Number(styleValue(cellByLabel(overlap.cells, "CDN"), "opacity"));
+  expect(cdnOpacity).toBeGreaterThan(0);
+  expect(cdnOpacity).toBeLessThan(100);
+  const mid = tiles.find(({ ms }) => ms > 2000 && ms < 3000);
+  const final = tiles.at(-1);
+  expect(mid, "selected travel midframe").toBeDefined();
+  expect(final?.ms).toBe(3300);
+  expect(styleValue(cellByLabel(mid!.cells, "Auth Service"), "strokeColor")?.toLowerCase()).toBe("#e85a4f");
+  expect(styleValue(cellByLabel(final!.cells, "Auth Service"), "strokeColor")?.toLowerCase()).toBe("#334155");
+  return tiles.length;
+}
+
+function editDraft(draft: ConcreteStep[]) {
+  const template = (effect: string, id: string) => {
+    const step = draft.find((candidate) => candidate.cells?.includes(id) && (effect === "entrance"
+      ? ["fadeIn", "popIn", "slideIn"].includes(candidate.effect) : candidate.effect === effect));
+    if (!step) throw new Error(`Generated motion lacks ${effect} for ${id}`);
+    // Extract the selected cell from this concrete auto step; adjust the timing
+    // and add the reviewer's custom distance, chain and sustained focus.
+    return { ...step, cells: [id], parallel: false, delay: 0, stagger: 0 };
+  };
+  return [
+    { ...template("entrance", "a"), duration: 500 },
+    { ...template("drawIn", "hop1"), duration: 800 },
+    { cells: template("entrance", "b").cells, effect: "slideIn", direction: "right", duration: 500, delay: -200, distance: 78, ease: "linear" },
+    { effect: "highlight", cells: ["d"], duration: 400, sustain: true, color: "#e85a4f", glowRadius: 19 },
+    { ...template("travel", "hop1"), cells: hops, duration: 1000, route: "chain" },
+    { effect: "release", cells: ["d"], duration: 300 },
+  ];
+}
+
+describe("registered author–review–edit motion", () => {
+  it("returns copyable auto steps, saves reviewed overlap/chain/focus edits, and replays the enhanced tuple without saving", async () => {
+    const pi = await register(), input = journeyInput, file = join(session, input);
+    const svg = join(session, "journey.animated.svg"), board = join(session, "journey.storyboard.png");
+    const schema = pi.tools.get("drawio_animate")!.parameters;
+    await writeFile(file, journeyPage());
+
+    const auto = { input, auto: true, hold: 15_000 };
+    expect(Value.Check(schema, auto)).toBe(true);
+    const draftResult = await pi.call("drawio_animate", auto);
+    expect(text(draftResult)).toMatch(/^Animated /);
+    const draft = copyGenerated(draftResult);
+    expect(draftResult.details).toMatchObject({ saved: true, steps: draft.length, storyboard: board, storyboardSha256: digest(await readFile(board)) });
+    expect(storedMotion(parseXml(await readFile(file, "utf8")))).toMatchObject(["drawmeMotion/2", { steps: draft }]);
+    const durationMs = (draftResult.details as { durationMs: number }).durationMs;
+    expect(durationMs).toBeGreaterThan(15_000);
+    expectWarning(draftResult, "loop-long", durationMs, null);
+    assertImage(draftResult, await readFile(board));
+
+    const steps = editDraft(draft);
+    const edit = { input, steps, hold: 1600, loopFade: 200 };
+    expect(Value.Check(schema, edit)).toBe(true);
+    expect(Value.Check(schema, { ...edit, steps: [{ ...steps[2], ease: "invented-curve" }] })).toBe(false);
+    const edited = await pi.call("drawio_animate", edit);
+    expect(text(edited)).toMatch(/^Animated /);
+    expect(edited.details).toMatchObject({ saved: true, steps: steps.length, drawnConnectors: 1, travellingDots: 1, sequenceMs: 3300, durationMs: 4900 });
+    expect(edited.details).not.toHaveProperty("generatedSteps");
+    expectWarning(edited, "group-pause", 0, 3);
+    const written = await readFile(file), storyboard = await readFile(board);
+    expect(storedMotion(parseXml(written.toString("utf8")))).toMatchObject(["drawmeMotion/2", { steps, hold: 1600, loopFade: 200 }]);
+    checkEditedJourneySvg(parseXml(await readFile(svg, "utf8")));
+    const frames = checkEditedBoard();
+    expect(edited.details).toMatchObject({ storyboardFrames: frames, storyboardSha256: digest(storyboard) });
+    expect((edited.details as { storyboardFramesTotal: number }).storyboardFramesTotal).toBeGreaterThan(frames);
+    assertImage(edited, storyboard);
+    expect((await pi.call("drawio_validate", { input })).details).toMatchObject({ complete: true, errors: [] });
+
+    const priorBoards = boardInputs.length;
+    const replay = await pi.call("drawio_animate", { input, storyboard: false });
+    assertTextOnly(replay);
+    expect(replay.details).toMatchObject({ saved: false, steps: steps.length, durationMs: 4900, travellingDots: 1 });
+    expectWarning(replay, "group-pause", 0, 3);
+    for (const key of ["generatedSteps", "storyboard", "storyboardSha256", "storyboardFrames", "storyboardFramesTotal"]) expect(replay.details).not.toHaveProperty(key);
+    expect(boardInputs).toHaveLength(priorBoards);
+    expect(await readFile(board)).toEqual(storyboard);
+    expect(await readFile(file)).toEqual(written);
+    checkEditedJourneySvg(parseXml(await readFile(svg, "utf8")));
+
+    const once = await pi.call("drawio_animate", { input, loop: false, storyboard: false });
+    expect(once.details).toMatchObject({ loop: false, sequenceMs: 3300, durationMs: 3300, travellingDots: 1 });
+    checkEditedJourneySvg(parseXml(await readFile(svg, "utf8")), true);
+  });
+
+  it.each([
+    ["auto plus explicit steps", { auto: true, steps: motion }, /auto.*steps|steps.*auto/i],
+    ["a backwards chain", { steps: [{ effect: "travel", route: "chain", cells: [...hops].reverse() }] }, /chain.*(?:order|contigu|connect|hop)|(?:order|connect).*chain/i],
+  ] as const)("rejects %s without replacing prior artifacts", async (_name, params, reason) => {
+    const pi = await register(), input = journeyInput, file = join(session, input);
+    const svg = join(session, "journey.animated.svg"), board = join(session, "journey.storyboard.png");
+    const source = journeyPage();
+    await Promise.all([writeFile(file, source), writeFile(svg, "prior SVG"), writeFile(board, "prior board")]);
+    const result = await pi.call("drawio_animate", { input, ...params });
+    expect(text(result).split("\n")[0]).toMatch(/^Animate failed:/);
+    assertFailure(result, "Animate failed:", reason);
+    expect(renderCount).toBe(0);
+    expect(await readFile(file, "utf8")).toBe(source);
+    expect(await readFile(svg, "utf8")).toBe("prior SVG");
+    expect(await readFile(board, "utf8")).toBe("prior board");
+  });
+
+  it("measures the real idle pause before a focus step inside a stagger gap with the board off", async () => {
+    const pi = await register();
+    await writeFile(join(session, journeyInput), journeyPage());
+    const result = await pi.call("drawio_animate", { input: journeyInput, loop: false, storyboard: false, steps: [
+      { effect: "fadeIn", cells: ["a", "b"], duration: 500, stagger: 1000 },
+      { effect: "dim", cells: ["c"], duration: 100, delay: -650 },
+    ] });
+    expect(text(result)).toMatch(/^Animated /);
+    expect(result.details).toMatchObject({ saved: true, sequenceMs: 1500 });
+    expectWarning(result, "peer-stagger", 1000, 1);
+    // The peers run at 0–500 and 1000–1500; focus starts at 850 after 350ms of real idle time.
+    const { pacingWarnings } = result.details as { pacingWarnings: unknown[] };
+    expect(pacingWarnings).not.toContainEqual(expect.objectContaining({ code: "group-pause", step: 1 }));
+    expect(boardInputs).toHaveLength(0);
+  });
+
+  it("leaves previous SVG, PNG and source intact when the staged board is invalid", async () => {
+    const pi = await register(), input = journeyInput, file = join(session, input);
+    const svg = join(session, "journey.animated.svg"), board = join(session, "journey.storyboard.png");
+    await writeFile(file, journeyPage());
+    expect(text(await pi.call("drawio_animate", { input, steps: motion }))).toMatch(/^Animated /);
+    const paths = [file, svg, board];
+    const before = await Promise.all(paths.map((path) => readFile(path)));
+    useRaster(Buffer.from("invalid staged PNG"));
+    const failed = await pi.call("drawio_animate", { input, steps: [{ ...motion[0], duration: 500 }] });
+    assertFailure(failed, "Animate failed:", /png|invalid|signature/i);
+    expect(renderCount).toBe(4); // both exports reached the board renderer
+    expect(await Promise.all(paths.map((path) => readFile(path)))).toEqual(before);
   });
 });

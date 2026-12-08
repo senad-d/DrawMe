@@ -10,8 +10,11 @@ import { animateDiagram } from "../src/animate";
 import type { DomEl } from "../src/dom";
 import { exportDiagram } from "../src/drawio";
 import { fitCanvasFile } from "../src/fitcanvas";
+import * as motion from "../src/motion";
 import { MOTION_ATTRIBUTE, readStoredMotion, selectPage } from "../src/motion";
+import { MOTION_TAG } from "../src/motion-contract";
 import { invokeRenderer, resolveBinary } from "../src/renderer";
+import * as storyboard from "../src/storyboard";
 import { TINY_PNG } from "./fixtures";
 
 vi.mock("../src/renderer", async (importOriginal) => ({
@@ -154,8 +157,8 @@ it("serializes two overlapping page saves through hard-link aliases and renders 
   expect(b).toMatchObject({ saved: true, page: "Second", storyboard: `${secondOutput}.page-2.frames.png` });
   const saved = await readFile(input, "utf8");
   expect(await readFile(alias, "utf8")).toBe(saved);
-  expect(JSON.parse(readStoredMotion(selectPage(parse(saved), 1).model)!).steps).toEqual(stepsFor("a"));
-  expect(JSON.parse(readStoredMotion(selectPage(parse(saved), 2).model)!).steps).toEqual(stepsFor("b"));
+  expect(JSON.parse(readStoredMotion(selectPage(parse(saved), 1).model)!)).toEqual([MOTION_TAG, { steps: stepsFor("a") }]);
+  expect(JSON.parse(readStoredMotion(selectPage(parse(saved), 2).model)!)).toEqual([MOTION_TAG, { steps: stepsFor("b") }]);
   expect(await readFile(a.output, "utf8")).toContain('data-cell-id="a"');
   expect(await readFile(b.output, "utf8")).toContain('data-cell-id="b"');
   expect(await readFile(a.storyboard!)).toEqual(boardBytes[0]);
@@ -206,6 +209,51 @@ it("keeps independent final boards for the same SVG on another page or another S
   expect(b.storyboard).toBe(`${dotted}.page-2.frames.png`);
   expect(await readFile(aAgain.storyboard!)).toEqual(PNG);
   expect(await readFile(fallback)).toEqual(PNG);
+});
+
+it("skips all storyboard sampling on legacy replay without a board, then reports only the selected states", async () => {
+  const steps = Array.from({ length: 8 }, (_, i) => ({ effect: i % 2 === 0 ? "fadeIn" : "fadeOut", cells: ["a"], duration: 200 }));
+  const value = JSON.stringify({ steps }).replaceAll('"', "&quot;");
+  const xml = original.replace('<mxCell id="0"/>', `<UserObject id="0" drawmeMotion="${value}"><mxCell/></UserObject>`);
+  await writeFile(input, xml);
+  const review = vi.spyOn(storyboard, "reviewFrames");
+  const compile = motion.compileMotion;
+  vi.spyOn(motion, "compileMotion").mockImplementation((...args) => {
+    const analysis = compile(...args);
+    Object.defineProperty(analysis.compiled, "frames", { get() { throw new Error("legacy frame view read"); } });
+    return analysis;
+  });
+  const plain = await animateDiagram({ input, binary, storyboard: false });
+  expect(plain).toMatchObject({ saved: false, pacingWarnings: expect.arrayContaining([expect.objectContaining({ code: "entrance-duration" })]) });
+  expect(plain).not.toHaveProperty("storyboardFramesTotal");
+  expect(review).not.toHaveBeenCalled();
+  const svg = await readFile(plain.output, "utf8");
+  const withBoard = await animateDiagram({ input, binary });
+  expect(review).toHaveBeenCalledTimes(1);
+  expect(withBoard).toMatchObject({ saved: false, storyboardFrames: 12, storyboardFramesTotal: 17 });
+  expect(await readFile(withBoard.output, "utf8")).toBe(svg);
+  expect(await readFile(input, "utf8")).toBe(xml);
+});
+
+it("does not overwrite a replacement source or publish either artifact after the source changes during staging", async () => {
+  const output = join(dir, "source.animated.svg");
+  const board = join(dir, "source.storyboard.png");
+  await writeFile(output, "prior svg");
+  await writeFile(board, "prior board");
+  const replacement = original.replace('name="First"', 'name="Replacement"');
+  vi.mocked(invokeRenderer).mockImplementation(async (bin, args) => {
+    const result = await render(bin, args);
+    if (renderArgs(args).format === "png") {
+      renameSync(input, join(dir, "previous.drawio"));
+      await writeFile(input, replacement);
+    }
+    return result;
+  });
+  await expect(animateDiagram({ input, steps: stepsFor("a"), binary })).rejects.toThrow(/source.*changed/i);
+  expect(await readFile(input, "utf8")).toBe(replacement);
+  expect(await readFile(output, "utf8")).toBe("prior svg");
+  expect(await readFile(board, "utf8")).toBe("prior board");
+  await expectNoStages();
 });
 
 it("rejects invalid effective holds on new and reused motion and preserves source and prior output", async () => {

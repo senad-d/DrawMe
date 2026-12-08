@@ -47,9 +47,10 @@ export function geometryIsRelative(cell: DomEl): boolean {
   return firstByTag(cell, "mxGeometry")?.getAttribute("relative") === "1";
 }
 
-/** True for separate edge-label vertices. */
-export function isEdgeLabel(cell: DomEl): boolean {
-  return (attr(cell, "style") ?? "").includes("edgeLabel");
+/** A style-tagged label, or (with page context) a vertex parented to an edge. */
+export function isEdgeLabel(cell: DomEl, ids?: ById): boolean {
+  return (attr(cell, "style") ?? "").includes("edgeLabel")
+    || (cell.getAttribute("vertex") === "1" && ids?.get(attr(cell, "parent") ?? "")?.getAttribute("edge") === "1");
 }
 
 export function isVisible(cell: DomEl, byId: ById): boolean {
@@ -174,6 +175,64 @@ export function routePointAt(points: Point[], fraction: number): Point {
 
 export function routeMidpoint(points: Point[]): Point {
   return routePointAt(points, 0.5);
+}
+
+/** True for a horizontal or vertical segment, the only kind whose rendered path is known for orthogonal routing. */
+function axisAligned(a: Point, b: Point): boolean {
+  return Math.abs(a[0] - b[0]) < 2 || Math.abs(a[1] - b[1]) < 2;
+}
+
+function isOrthogonal(edge: DomEl): boolean {
+  const style = attr(edge, "style") ?? "";
+  return /(?:^|;)edgeStyle=(?:orthogonalEdgeStyle|elbowEdgeStyle)(?:;|$)/.test(style);
+}
+
+/**
+ * Rebuild the corners draw.io adds to a diagonal first or last segment of an
+ * orthogonal edge: it leaves a top/bottom exit vertically and a left/right exit
+ * horizontally, and mirrors that at the entry. Returns null when a diagonal
+ * remains whose rendered path cannot be inferred.
+ */
+export function orthogonalRoute(edge: DomEl, route: Point[]): Point[] | null {
+  if (!isOrthogonal(edge)) return route;
+  if (route.length < 2) return null;
+  const style = attr(edge, "style");
+  const side = (x: string, y: string): "vertical" | "horizontal" | null => {
+    const fy = styleNum(style, y);
+    const fx = styleNum(style, x);
+    if (fy === 0 || fy === 1) return "vertical";
+    if (fx === 0 || fx === 1) return "horizontal";
+    return null;
+  };
+  const points = [...route];
+  const last = points.length - 1;
+  if (!axisAligned(points[last - 1], points[last])) {
+    const entry = side("entryX", "entryY");
+    const [prev, end] = [points[last - 1], points[last]];
+    if (entry === "horizontal") points.splice(last, 0, [prev[0], end[1]]);
+    else if (entry === "vertical") points.splice(last, 0, [end[0], prev[1]]);
+  }
+  if (!axisAligned(points[0], points[1])) {
+    const exit = side("exitX", "exitY");
+    const [start, next] = [points[0], points[1]];
+    if (exit === "vertical") points.splice(1, 0, [start[0], next[1]]);
+    else if (exit === "horizontal") points.splice(1, 0, [next[0], start[1]]);
+  }
+  return points.slice(1).every((point, i) => axisAligned(points[i], point)) ? points : null;
+}
+
+/** Index of the route segment that holds the point at `fraction` of the route's length. */
+export function anchorSegment(points: Point[], fraction: number): number {
+  const lengths = points.slice(1).map((point, i) => Math.hypot(point[0] - points[i][0], point[1] - points[i][1]));
+  let remaining = lengths.reduce((sum, length) => sum + length, 0) * fraction;
+  let last = 0;
+  for (let i = 0; i < lengths.length; i++) {
+    if (lengths[i] === 0) continue;
+    if (remaining < lengths[i]) return i;
+    remaining -= lengths[i];
+    last = i;
+  }
+  return last;
 }
 
 function geometryPoint(geometry: DomEl | null, kind: string): DomEl | undefined {

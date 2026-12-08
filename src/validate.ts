@@ -9,12 +9,14 @@ import { DEFAULT_XML_BYTES, DiagramLimitError, readDiagramXml } from "./diagram-
 import { ELEMENT_NODE, type DomEl, attr, childrenByTag, directText, firstByTag, graphModel } from "./dom";
 import { analyzeAnimationPage } from "./animation";
 import { analyzeStoredMotion, readStoredMotion } from "./motion";
+import { MAX_STEPS, MOTION_RANGES, decodeStoredMotion, isJsonObject, type JsonObject } from "./motion-contract";
 import {
   type ById,
   type ContentBounds,
   type Point,
   type Rect,
   absRect,
+  anchorSegment,
   collectCells,
   contentBounds,
   edgeRoute,
@@ -25,6 +27,7 @@ import {
   explicitEdgeLabelRect,
   isEdgeLabel,
   isVisible,
+  orthogonalRoute,
   pyFloat,
   rect,
   routeLabelPoint,
@@ -807,63 +810,6 @@ function straightenRoute(points: Point[]): Point[] {
   return result;
 }
 
-/** True for a horizontal or vertical segment, the only kind whose rendered path is known for orthogonal routing. */
-function axisAligned(a: Point, b: Point): boolean {
-  return Math.abs(a[0] - b[0]) < 2 || Math.abs(a[1] - b[1]) < 2;
-}
-
-function isOrthogonal(edge: DomEl): boolean {
-  const style = attr(edge, "style") ?? "";
-  return /(?:^|;)edgeStyle=(?:orthogonalEdgeStyle|elbowEdgeStyle)(?:;|$)/.test(style);
-}
-
-/**
- * Rebuild the corners draw.io adds to a diagonal first or last segment of an
- * orthogonal edge: it leaves a top/bottom exit vertically and a left/right exit
- * horizontally, and mirrors that at the entry. Returns null when a diagonal
- * remains whose rendered path cannot be inferred.
- */
-function orthogonalRoute(edge: DomEl, route: Point[]): Point[] | null {
-  if (!isOrthogonal(edge)) return route;
-  const style = attr(edge, "style");
-  const side = (x: string, y: string): "vertical" | "horizontal" | null => {
-    const fy = styleNum(style, y);
-    const fx = styleNum(style, x);
-    if (fy === 0 || fy === 1) return "vertical";
-    if (fx === 0 || fx === 1) return "horizontal";
-    return null;
-  };
-  const points = [...route];
-  const last = points.length - 1;
-  if (!axisAligned(points[last - 1], points[last])) {
-    const entry = side("entryX", "entryY");
-    const [prev, end] = [points[last - 1], points[last]];
-    if (entry === "horizontal") points.splice(last, 0, [prev[0], end[1]]);
-    else if (entry === "vertical") points.splice(last, 0, [end[0], prev[1]]);
-  }
-  if (!axisAligned(points[0], points[1])) {
-    const exit = side("exitX", "exitY");
-    const [start, next] = [points[0], points[1]];
-    if (exit === "vertical") points.splice(1, 0, [start[0], next[1]]);
-    else if (exit === "horizontal") points.splice(1, 0, [next[0], start[1]]);
-  }
-  return points.slice(1).every((point, i) => axisAligned(points[i], point)) ? points : null;
-}
-
-/** Index of the route segment that holds the point at `fraction` of the route's length. */
-function anchorSegment(points: Point[], fraction: number): number {
-  const lengths = points.slice(1).map((point, i) => Math.hypot(point[0] - points[i][0], point[1] - points[i][1]));
-  let remaining = lengths.reduce((sum, length) => sum + length, 0) * fraction;
-  let last = 0;
-  for (let i = 0; i < lengths.length; i++) {
-    if (lengths[i] === 0) continue;
-    if (remaining < lengths[i]) return i;
-    remaining -= lengths[i];
-    last = i;
-  }
-  return last;
-}
-
 /**
  * Inline labels whose estimated box lands on a bend or another segment of
  * their own connector (typically after an offset pushes them sideways), or on
@@ -1109,23 +1055,27 @@ function admitGeometry(cells: DomEl[], ids: ById, origins: Map<DomEl, number>, r
   }
 }
 
-function jsonObject(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? value as Record<string, unknown>
-    : undefined;
+function jsonObject(value: unknown): JsonObject | undefined {
+  return isJsonObject(value) ? value : undefined;
 }
 
 /** Admission only: analyzers remain the authority for malformed JSON and effect semantics. */
-function timelineSteps(raw: string | null, envelope: string, stage: string, report: ValidationReport): unknown[] {
-  if (raw === null) return [];
+function timelineSteps(raw: string | null, envelope: "motion" | "animation", stage: string, report: ValidationReport) {
+  const empty = { steps: [] as unknown[], enhanced: false };
+  if (raw === null) return empty;
   report.spend(stage, 1 + textUnits(raw));
   try {
     const parsed: unknown = JSON.parse(raw);
+    if (envelope === "motion") {
+      const decoded = decodeStoredMotion(parsed);
+      if (!Array.isArray(decoded?.body.steps)) return empty;
+      return { steps: decoded.body.steps as unknown[], enhanced: decoded.version === 2 };
+    }
     const obj = jsonObject(parsed);
-    const timeline = jsonObject(obj?.[envelope]) ?? obj;
-    return Array.isArray(timeline?.steps) ? timeline.steps : [];
+    const timeline = jsonObject(obj?.animation) ?? obj;
+    return Array.isArray(timeline?.steps) ? { steps: timeline.steps as unknown[], enhanced: false } : empty;
   } catch {
-    return [];
+    return empty;
   }
 }
 
@@ -1152,7 +1102,7 @@ function admitNativeAnimation(root: DomEl, cells: DomEl[], report: ValidationRep
     report.spend(stage, 1 + textUnits(style) + (style?.includes("flowAnimation") ? 4 : 0));
     if (attr(cell, "vertex") === "1" || attr(cell, "edge") === "1") animatable++;
   }
-  const steps = timelineSteps(nativeTimeline(root), "animation", stage, report);
+  const { steps } = timelineSteps(nativeTimeline(root), "animation", stage, report);
   report.spend(stage, 3 * steps.length);
   for (const step of steps) {
     const obj = jsonObject(step);
@@ -1170,35 +1120,54 @@ function admitNativeAnimation(root: DomEl, cells: DomEl[], report: ValidationRep
   }
 }
 
+function boundedMultiplicity(raw: unknown, range: { min: number; max: number; default: number }): number {
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= range.min && raw <= range.max ? raw : range.default;
+}
+
+function enhancedEffectWork(step: JsonObject): number {
+  // Base per-event candidate samples, potential overlap boundaries, and effect keypoints.
+  const base = 5;
+  if (step.effect === "highlight") return base + 2 * boundedMultiplicity(step.repeat, MOTION_RANGES.repeat);
+  if (step.effect === "travel") {
+    // Leg/bridge/pulse descriptors and associated endpoint visits, charged per connector.
+    return base + (step.route === "chain" ? 8 : 6 * boundedMultiplicity(step.dots, MOTION_RANGES.dots));
+  }
+  if (step.effect === "drawIn" || step.effect === "erase") return base + 4;
+  return base;
+}
+
 function admitStoredMotion(raw: string, ids: ById, origins: Map<DomEl, number>, report: ValidationReport): void {
   const stage = "stored motion analysis";
-  const steps = timelineSteps(raw, "motion", stage, report);
-  if (steps.length === 0) return; // Cannot reach motion cell construction without steps.
+  const { steps, enhanced } = timelineSteps(raw, "motion", stage, report);
+  if (steps.length === 0 || (enhanced && steps.length > MAX_STEPS)) return;
   report.spend(stage, 8 * steps.length);
-  const visits = new Map<string, number>();
+  let visits = 0;
   for (const raw of steps) {
     const step = jsonObject(raw);
     if (!Array.isArray(step?.cells)) continue;
-    report.spend(stage, 3 * step.cells.length);
+    const cardinality = step.cells.length;
+    report.spend(stage, (enhanced ? enhancedEffectWork(step) : 3) * cardinality);
+    visits += cardinality;
     for (const id of step.cells) {
       if (typeof id !== "string") continue;
       const cell = ids.get(id);
       if (!cell) continue;
-      const seen = visits.get(id) ?? 0;
-      // Track updates scan preceding keypoints. Account for growing tracks, repeated IDs/styles,
-      // and the ancestor traversals needed to validate effective visibility.
-      report.spend(stage, 1 + Math.ceil(seen / 4) + (origins.get(cell) ?? 1) + textUnits(id) + textUnits(attr(cell, "style")));
-      visits.set(id, seen + 1);
+      // Actual-time validation checks ancestry against searchable opacity histories.
+      const depth = origins.get(cell) ?? 1;
+      report.spend(stage, 1 + (enhanced ? 2 * depth : depth) + textUnits(id) + textUnits(attr(cell, "style")));
     }
   }
-  // The compiler snapshots tracked cells for each visual batch.
-  report.spend(stage, steps.length * visits.size);
+  // Event ordering depends on the number of references, not on duration in ms.
+  if (enhanced) report.spend(stage, visits * Math.ceil(Math.log2(Math.max(1, visits))));
   // The analyzer builds a map and walks authored visibility for every vertex and edge,
   // not just ones named by the timeline. Use the already-computed chain costs.
   report.spend("stored motion cell ancestry", ids.size);
   for (const cell of ids.values()) {
     if (attr(cell, "vertex") === "1" || attr(cell, "edge") === "1") {
       report.spend("stored motion cell ancestry", origins.get(cell) ?? 1);
+    } else {
+      // Motion also checks authored opacity on non-animatable layers, once per layer.
+      report.spend("stored motion cell ancestry", textUnits(attr(cell, "style")));
     }
   }
 }

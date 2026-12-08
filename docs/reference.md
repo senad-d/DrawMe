@@ -38,7 +38,7 @@ Commands are user-facing shortcuts. Use the model-callable tools when you need e
 | --- | --- |
 | `/drawme <description>` | Starts the autonomous [authoring workflow](../README.md#the-drawme-workflow): check, source-grounded planning where applicable, author, validate, gated multi-pass review, and final export when available. |
 | `/drawme-check` | Displays the detected draw.io path, version, and whether Mermaid import and `--layout` are supported, or explains why the CLI is unavailable. |
-| `/drawme-export <file> [png\|svg\|animated-svg\|pdf\|jpg]` | Performs a final export of an existing `.drawio`; format defaults to PNG. `animated-svg` verifies native connector flow or a portable native page sequence. For stored DrawMe motion, call `drawio_animate` with `input` and omit `steps`. |
+| `/drawme-export <file> [png\|svg\|animated-svg\|pdf\|jpg]` | Performs a final export of an existing `.drawio`; format defaults to PNG. `animated-svg` verifies native connector flow or a portable native page sequence. For stored DrawMe motion, call [`drawio_animate`](#drawio_animate) with `input` and omit `steps` and `auto`. |
 
 `/drawme` resolves the draw.io CLI and sends one follow-up with the status and the diagram-types, XML-authoring, style-presets, and (when conversion is supported) Mermaid references. Pi need not reread preloaded references; a failed preload still has a read fallback, and the troubleshooting reference stays on demand. Project source is not part of the preload.
 
@@ -167,61 +167,102 @@ Use a distinct `output` for each format or page. Never present a preview artifac
 
 ### `drawio_animate`
 
-Adds motion to an existing `.drawio` page and exports a verified standalone animated SVG plus a storyboard PNG.
+Adds motion to an existing `.drawio` page and exports a verified standalone animated SVG, with an optional storyboard PNG. For a practical recipe, see [Motion with `drawio_animate`](../assets/references/xml-authoring.md#motion-with-drawio_animate).
 
-#### Options
+#### Animation options
 
-| Option | Type | Required | Default | Description |
-| --- | --- | --- | --- | --- |
-| `input` | string | Yes | — | Existing `.drawio` source path. |
-| `steps` | array | No | Stored motion | Ordered motion steps (below). Omit to re-export the motion already stored on the page. |
-| `loop` | boolean | No | `true` | Repeat the sequence. |
-| `hold` | number | No | `1600` | Pause in ms on the final state before a loop restarts. |
-| `pageIndex` | positive integer | No | `1` | One-based page to animate. Passing it explicitly requires draw.io 32.4.1 or newer. |
-| `output` | string | No | `name.animated.svg` | Animated SVG file. Use distinct outputs to retain the SVGs for multiple pages. |
-| `storyboard` | boolean | No | `true` | Render a persistent storyboard PNG; see naming below. |
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `input` | string | required | Existing `.drawio` source path. |
+| `steps` | array | — | One to 200 ordered motion steps. Cannot be combined with `auto:true`. |
+| `auto` | boolean | `false` | Generate and save steps from the selected page. Without `auto:true` or `steps`, reuse stored motion. |
+| `loop` | boolean | `true` | Repeat the sequence. |
+| `hold` | number | `1600` | Loop hold, 0–60,000 ms. |
+| `loopFade` | number | `320` for enhanced motion | Reset fade, 0–60,000 ms. Set `0` for an immediate restart. Ignored for playback when `loop:false`. |
+| `pageIndex` | positive integer | `1` | One-based page. Passing it explicitly requires draw.io 32.4.1 or newer. |
+| `output` | string | `name.animated.svg` | SVG file. Use distinct outputs to keep animations of multiple pages. |
+| `storyboard` | boolean | `true` | Render a persistent storyboard PNG. |
 
-Each step has an `effect` and, except for `wait`, a `cells` array of vertex or edge ids. Optional fields: `duration` (ms; required for `wait`), `stagger` (ms between consecutive cells), `parallel` (start with the previous step), `direction` (`slideIn`: `up`, `down`, `left`, `right`), `color` (hex, for `highlight` and `travel`), and `value` (`dim` opacity, default 0.25).
+On stored replay, omitted loop controls inherit the stored values or their playback defaults. The tables below describe enhanced motion; see [Storage and compatibility](#storage-and-compatibility) for the legacy behavior.
+
+| Step field | Applies to | Values and defaults |
+| --- | --- | --- |
+| `effect` | All | Required; see the effect table. |
+| `cells` | Visual effects | Required nonempty array of page vertex or connector IDs, with no duplicates. Omit for `wait`. |
+| `duration` | All | Finite (0, 60,000] ms for visual effects. Required for `wait`, which accepts 0–60,000 ms. Fractional values such as 0.5 ms are valid. |
+| `delay` | All | Start offset in ms, −60,000 to 60,000; default `0`. |
+| `stagger` | Consecutive cells | 0–60,000 ms; default `0`. A chained `travel` may not use nonzero stagger. |
+| `parallel` | All but the first step | Boolean; default `false`. Anchor to the previous step's start instead of the latest end among all steps scheduled so far. |
+| `direction` | `slideIn`, `slideOut` | `up` (default), `down`, `left`, or `right`. This is the direction of movement. |
+| `distance` | `slideIn`, `slideOut` | 0–2048 px; default `32`. |
+| `scale` | `popIn`, `popOut` | Greater than 0 through 1; default `0.6`. |
+| `ease` | Visual effects | `linear`, `easeIn`, `easeOut`, or `easeInOut`. If omitted, use the effect's curve (including pop-in overshoot and enhanced travel's `easeInOut`). |
+| `value` | `dim` | Opacity 0–1; default `0.25`. |
+| `color` | `highlight`, `travel` | Hex (`#` plus 3, 4, 6, or 8 digits). Default: `#60A5FA` on a dark page background; `#2563EB` otherwise. |
+| `glowRadius` | `highlight` | 0–64 px; default `12`. |
+| `repeat` | `highlight` | Integer 1–16; default `1`. Repeats fit inside the step's duration. |
+| `sustain` | `highlight` | Boolean; default `false`. Hold the last peak until `release`; if not released, keep the emphasis in the final state. |
+| `route` | `travel` | `independent` (default) or `chain`. |
+| `dots` | `travel` | Integer 1–8; default `1`. More than one requires exactly one independent connector. |
+
+Numeric endpoints are inclusive except where stated. Supply effect-specific fields only with their listed effects.
 
 | Effect | Targets | Default duration | Result |
 | --- | --- | --- | --- |
-| `fadeIn` / `fadeOut` | any cell | 600 / 500 ms | Fade to fully visible / hidden; `fadeIn` also works on a dimmed visible cell |
-| `dim` | any cell | 500 ms | Fade to `value` |
-| `popIn` | hidden cell | 550 ms | Scale up from 60% with overshoot while fading in |
-| `slideIn` | hidden cell | 650 ms | Move 32px in `direction` while fading in |
-| `drawIn` | hidden solid connector | 900 ms | Draw the line, then show arrowhead and label |
-| `highlight` | visible cell | 1000 ms | Brief glow and slight scale |
-| `travel` | visible connector | 1400 ms | Dot runs from source to target |
-| `wait` | — | required | Pause |
+| `fadeIn` | Hidden or dimmed cell | 600 ms | Restore visibility. |
+| `fadeOut` | Visible cell | 500 ms | Fade out. |
+| `dim` | Visible cell | 500 ms | Fade to `value`; use `fadeIn` to restore. |
+| `popIn` / `popOut` | Hidden / visible cell | 550 ms | Fade while scaling in from / out to `scale`. |
+| `slideIn` / `slideOut` | Hidden / visible cell | 650 ms | Fade while moving in / out, in `direction`. |
+| `drawIn` / `erase` | Hidden / visible connector | 900 ms | Reveal the shaft, or retract it from target to source, preserving solid, dashed, or flowing strokes. |
+| `highlight` | Visible cell | 1000 ms | Pulse emphasis; scale a shape or make the connector's stroke stand out. |
+| `release` | Held cell | 300 ms | Remove the held highlight without changing the cell's opacity. |
+| `travel` | Visible connector | 1400 ms | Move eased dots along the line, with a stroke-scaled radius, page-colored rim, and a pulse on arrival at a visible receiving shape. |
+| `wait` | None | required | Pause without adding a storyboard candidate. |
 
-#### Behavior
+#### Scheduling and validation
 
-- Use at most 200 steps. `hold`, `stagger`, and wait duration accept 0–60,000 ms inclusive. Visual effect duration must be greater than 0 and at most 60,000 ms (0.5 ms is valid; 0 ms is not). The timeline may be at most 300,000 ms before the final hold.
-- A cell whose first effect is an entrance (`fadeIn`, `popIn`, `slideIn`, `drawIn`) starts hidden; other cells start in their authored state. A dimmed visible cell can `fadeIn` to full opacity, but a fully visible cell cannot enter again. Emphasis on a cell hidden by itself or an ancestor, a cell targeted twice in one parallel group, `drawIn` on dashed or `flowAnimation=1` connectors, and missing or wrong-kind ids are rejected before anything is written. A sequence with no effective visual motion is rejected.
-- Valid steps are stored as JSON in the `drawmeMotion` attribute of the page root cell (wrapping `<mxCell id="0"/>` in a `UserObject` when needed). This is a source edit; `drawio_validate` checks stored motion and reports a page that also has an enabled native page animation.
-- The page is exported to an embedded SVG, then group opacity, transform, and glow become CSS keyframes, connector draw-in uses `pathLength` and `stroke-dashoffset`, and travelling dots use SMIL `animateMotion` along the rendered connector path. A `prefers-reduced-motion` rule shows the final state and hides dots. Persistent connector flow is preserved. A missing cell group or connector path fails before publication, leaving any previous SVG and preview intact.
-- `highlight` and `travel` default to the theme accent: `#60a5fa` on a dark page `background`, `#2563eb` otherwise.
-- The storyboard shows captioned end states of visual batches. Parallel steps share one frame; a wait-only batch consumes time without adding a frame. DrawMe samples at most 12 frames evenly across the visual batches, keeping the first and last. Use it to check order and visibility, not easing or playback.
-- Page 1 exported to the default `name.animated.svg` uses `name.storyboard.png`. Otherwise, DrawMe appends `.page-<index>.frames.png` to the full SVG output path (for example, `story.v2.svg.page-2.frames.png`).
-- The storyboard is a persistent, unembedded final PNG. If either side exceeds 2000px, the valid file stays on disk and the tool reports its path without attaching it. Otherwise an image is attached only if the published PNG passes the same checks as a [preview attachment](#preview-attachments-and-cleanup) and the model supports images. A failed read or verification returns `Animate failed:` without claiming an attachment.
-- The motion plays in browsers and in SVGs embedded as images. draw.io itself does not play it.
+- A nonparallel step anchors at the latest end among all steps scheduled so far (0 for the first step). A parallel step stays in the same batch and anchors at the immediately preceding step's actual start. Add `delay` to the anchor, clamp to 0, then add `i × stagger` for zero-based cell index `i` (except on a chain, where the duration covers all the listed edges). A shorter overlapping step never cuts an earlier step short. For example, an 800 ms draw followed by a 500 ms entrance with `delay:-200` runs from 0 to 1100 ms before the loop hold: the entrance starts at 600 ms. Positive delay moves the start later.
+- The sequence before the hold may be at most 300,000 ms. For enhanced loops the last `min(hold, loopFade)` ms of the hold reset animated differences to the initial state. The reset adds no time. A zero hold or zero fade disables the transition. `loop:false` plays once and freezes on the final state, ignoring the hold and fade.
+- A cell whose first actual effect is an entrance starts hidden; other cells start in their authored state. A dimmed cell can `fadeIn`, but a fully visible cell cannot enter again. Exits need visible cells. Missing, authored-hidden, wrong-kind, and duplicate targets, overlapping effects that compete for a cell, invalid ancestor visibility at the scheduled time, and no effective visual change are errors. Touching time intervals may hand off, but offsets do not permit duplicate targets in one parallel batch.
+- A chained `travel` uses one dot across at least two distinct, directed connectors in order, within one step duration. Each leg must arrive at the shape the next leg leaves. Follow source to target unless only the start arrow is present. Use independent travel for branches or for a train of dots on one edge. A held highlight can coexist with travel; release it before exiting, dimming to zero, or highlighting the same cell again. Releasing a cell without an active hold is an error.
+- Enhanced `drawIn` masks the painted route rather than replacing its dash pattern. The source decoration appears at departure. The target decoration appears as the line approaches the target, and labels appear as the line passes their authored positions. `erase` reverses the reveal. Native moving dashes retain their own animation.
+
+#### Storage and compatibility
+
+Explicit `steps` and `auto:true` use enhanced motion. DrawMe stores it as the two-element JSON array `["drawmeMotion/2", {"steps":[...]}]` in the `drawmeMotion` attribute of the page root cell (wrapping `<mxCell id="0"/>` in a `UserObject` when needed). Malformed arrays are rejected. A stored direct object or an object with a `motion` wrapper still uses the original compiler. Extra object metadata such as `version:1` or `version:2`, on the wrapper or inside it, does not select the enhanced compiler. Legacy replay retains the original hard restart, linear dots with their fixed radius and white outline, and solid-only `drawIn` without `flowAnimation=1`.
+
+Replaying stored motion without overrides does not write the source (`saved:false`). A replay with only `loop` or `hold` overrides keeps its storage generation. An explicit `loopFade` override can upgrade a valid legacy spec to enhanced motion; even `loopFade:0` selects enhanced playback in that case. Run `drawio_validate` after saving motion. An enabled native draw.io page sequence cannot coexist with DrawMe motion on the same page.
+
+#### Generation, review, and outputs
+
+- `auto:true` builds deterministic, editable steps from the selected page: title and containers before contents, peers staggered, directed flow built in dependency order, then travel along that flow. Cycles, branches, and disconnected parts use a stable page order. Associations can appear without traffic; notes and legends stay static. Empty or over-limit plans fail instead of silently omitting content. Auto results include concrete `generatedSteps` in text and details; `steps` in the receipt is still a count. Replaying a saved spec does not regenerate it after a layout change.
+- `pacingWarnings` advise without failing the export, including when `storyboard:false`. The tool text reports measured warnings. Each warning in details has a `code`, `step` (one-based, or `null` for a loop-wide warning), `actualMs`, and `message`. Codes are `loop-long`, `entrance-duration`, `draw-duration`, `group-pause`, `peer-stagger`, and `loop-hold`. Once-only playback skips loop-length and hold warnings. See [Motion design](../assets/references/style-presets.md#motion-design) for the guidance behind them.
+- The storyboard samples captioned actual times, not one frame per step. `storyboardFramesTotal` counts distinct candidate times; `storyboardFrames` counts the at most 12 selected tiles. Candidates include visual starts, midpoints, and ends, plus representative times for overlap, partial draw, and travel. Selection keeps the first and last visual times and prioritizes those special samples (at one quarter of the trip for the protected legacy travel sample). The last tile shows the final state before loop reset. Standalone waits add no candidates. `storyboard:false` skips storyboard sampling and rendering. Tiles are static estimates; unsupported curved or autorouted positions are marked playback-only, not drawn as if their geometry were known.
+- Page 1 exported to the default `name.animated.svg` uses `name.storyboard.png`. Otherwise, DrawMe appends `.page-<index>.frames.png` to the full SVG path (for example, `story.v2.svg.page-2.frames.png`). The board is a persistent, unembedded final PNG. It stays on disk if either side exceeds 2000 px. Attachment requires a verified published PNG and an image-capable model, as for [preview attachments](#preview-attachments-and-cleanup). A failed read or verification returns `Animate failed:` without claiming an attachment.
+- The standalone SVG embeds editable XML and needs no script for browser or `<img>` playback. Under `prefers-reduced-motion`, it shows the semantic final state, before the loop reset: exits stay hidden, held emphasis remains, and dots, arrival pulses, moving masks, and native flow stop. Verification checks the artifact, not perceived motion: open the SVG in a browser to check easing, continuity, and reset. Draw.io Desktop does not play DrawMe motion.
+- The tool stages the rendered artifacts before saving motion or publishing them. Missing required cell groups or connector paths, invalid timing, and staging errors fail before publication. For enhanced motion, `travellingDots` counts physical dots and `drawnConnectors` counts distinct edges revealed or erased. The receipt's `version`, when present, is the draw.io renderer version, not the storage format.
 
 #### Use
 
 ```text
+# Generate on a working copy of the login example.
+drawio_animate({ "input": "login-flow.drawio", "auto": true })
+
+# Copy the returned generatedSteps into steps and edit them.
+# This small replacement animates Browser, POST /login, and CDN.
 drawio_animate({
-  "input": "checkout.drawio",
+  "input": "login-flow.drawio",
+  "loopFade": 0,
   "steps": [
-    { "effect": "popIn", "cells": ["client"] },
-    { "effect": "drawIn", "cells": ["e1"] },
-    { "effect": "popIn", "cells": ["api", "db"], "stagger": 120 },
-    { "effect": "travel", "cells": ["e1"] },
-    { "effect": "highlight", "cells": ["api"] }
+    { "effect": "popIn", "cells": ["4"], "delay": 150 },
+    { "effect": "drawIn", "cells": ["10"], "duration": 800 },
+    { "effect": "popIn", "cells": ["5"], "delay": -200 }
   ]
 })
 
-# Re-export the stored motion after editing the layout
-drawio_animate({ "input": "checkout.drawio" })
+# Re-export without changing the saved steps.
+drawio_animate({ "input": "login-flow.drawio" })
 ```
 
 ---
