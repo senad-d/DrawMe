@@ -44,6 +44,7 @@ import {
   MAX_STEPS, MAX_TOTAL_MS, MOTION_COLOR, MOTION_EASES, MOTION_EFFECTS, MOTION_RANGES, SLIDE_DIRECTIONS, TRAVEL_ROUTES,
 } from "./motion-contract";
 import { MAX_STORYBOARD_FRAMES } from "./storyboard";
+import { structuredToolRegistrar } from "./structured-result";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REF_DIR = resolve(HERE, "..", "assets", "references");
@@ -251,7 +252,8 @@ function hasComparablePreview(ctx: ExtensionContext, current: PreviewReceipt): b
 }
 
 export default function drawme(pi: ExtensionAPI): void {
-  pi.registerTool({
+  const registerTool = structuredToolRegistrar(pi);
+  registerTool({
     name: "drawio_check",
     label: "draw.io: check CLI",
     description:
@@ -264,7 +266,7 @@ export default function drawme(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "drawio_export",
     label: "draw.io: export",
     description:
@@ -316,7 +318,7 @@ export default function drawme(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "drawio_animate",
     label: "draw.io: animate",
     description:
@@ -368,7 +370,7 @@ export default function drawme(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "drawio_validate",
     label: "draw.io: validate",
     description:
@@ -392,7 +394,7 @@ export default function drawme(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "drawio_fit_canvas",
     label: "draw.io: fit canvas",
     description:
@@ -435,7 +437,7 @@ export default function drawme(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "drawio_from_mermaid",
     label: "draw.io: from Mermaid",
     description:
@@ -461,7 +463,7 @@ export default function drawme(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "drawio_layout",
     label: "draw.io: auto-layout",
     description:
@@ -487,7 +489,7 @@ export default function drawme(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "drawio_shapesearch",
     label: "draw.io: shape search",
     description:
@@ -505,7 +507,7 @@ export default function drawme(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "drawio_explain",
     label: "draw.io: explain",
     description:
@@ -522,7 +524,7 @@ export default function drawme(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "drawio_open",
     label: "draw.io: open",
     description:
@@ -540,7 +542,7 @@ export default function drawme(pi: ExtensionAPI): void {
     },
   });
 
-  pi.registerTool({
+  registerTool({
     name: "drawio_guide",
     label: "draw.io: guide",
     description:
@@ -554,13 +556,14 @@ export default function drawme(pi: ExtensionAPI): void {
     }),
     async execute(_id, params) {
       const topics = [...new Set(params.topics as GuideTopic[])];
-      const sections = await Promise.all(topics.map(async (topic) => {
-        const content = await readReference(GUIDE_TOPICS[topic]);
-        return content === null
-          ? `# Guide: ${topic}\n\nGuide failed: could not read ${resolve(REF_DIR, GUIDE_TOPICS[topic])}`
-          : `# Guide: ${topic}\n\n${content.trim()}`;
-      }));
-      return textResult(sections.join("\n\n---\n\n"), { topics });
+      const guides = await Promise.all(topics.map(async (topic) => ({
+        topic, content: await readReference(GUIDE_TOPICS[topic]),
+      })));
+      const markdown = guides.map(({ topic, content }) => content === null
+        ? `# Guide: ${topic}\n\nGuide failed: could not read ${resolve(REF_DIR, GUIDE_TOPICS[topic])}`
+        : `# Guide: ${topic}\n\n${content.trim()}`,
+      ).join("\n\n---\n\n");
+      return textResult(markdown, { topics, markdown, complete: guides.every(({ content }) => content !== null) });
     },
   });
 

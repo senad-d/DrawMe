@@ -146,11 +146,14 @@ describe("registered schemas, commands and diagnostics", () => {
 
   it("returns structured complete/incomplete states and representative resolved tool failures", async () => {
     const pi = await register();
-    expect.soft((await pi.call("drawio_validate", { input: join(session, "same.drawio") })).details).toMatchObject({ complete: true, errors: [] });
+    const validated = await pi.call("drawio_validate", { input: join(session, "same.drawio") });
+    expect.soft(validated.details).toMatchObject({ complete: true, errors: [] });
+    expect.soft(validated.structuredContent).toMatchObject({ result: "success", complete: true, errors: [] });
     const large = join(session, "large.drawio");
     await writeFile(large, Buffer.alloc(8 * 1024 * 1024 + 1, 32));
     const limited = await pi.call("drawio_validate", { input: large });
     expect.soft(limited.details).toMatchObject({ complete: false, limit: "bytes" });
+    expect.soft(limited.structuredContent).toMatchObject({ result: "partial_success", complete: false, limit: "bytes" });
     expect.soft(text(limited)).toMatch(/incomplete|not complete|limit/i);
     const input = join(session, "absent.drawio");
     for (const [tool, params, prefix] of [
