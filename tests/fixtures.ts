@@ -45,7 +45,8 @@ export const textOf = (content: ResultContent): string => content.type === "text
 type ToolDef = {
   name: string;
   parameters: { properties: object };
-  execute: (...a: unknown[]) => Promise<{ content: ResultContent[]; details: unknown }>;
+  outputSchema?: unknown;
+  execute: (...a: unknown[]) => Promise<{ content: ResultContent[]; details: unknown; structuredContent?: unknown }>;
 };
 
 /** Minimal mock of the bits of ExtensionAPI the extension touches. */

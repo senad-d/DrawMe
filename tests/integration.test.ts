@@ -127,6 +127,9 @@ describe("extension registration", () => {
     expect(text).toContain("# Authoring .drawio XML");
     expect(text).toContain("# Style presets");
     expect(text).not.toContain("Guide failed");
+    expect(res.structuredContent).toMatchObject({
+      result: "success", topics: ["xml-authoring", "style-presets"], markdown: text,
+    });
   });
 
   it("drawio_explain tool describes a sample as Markdown", () => withRegistered(async (dir, { tools }) => {

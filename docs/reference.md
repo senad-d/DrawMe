@@ -50,7 +50,7 @@ With or without an attached preview, review compares implementation claims with 
 
 ## Tools
 
-DrawMe registers ten model-callable tools.
+DrawMe registers eleven model-callable tools. On Pi versions with structured tool output, programmatic callers such as codemode receive JSON tool details with a `result` field: `success` for a completed call, `partial_success` for an explicitly incomplete report, or `error` for a returned failure receipt. Check the tool-specific fields as well: for example, a completed validation can report errors, and a completed CLI check can report `available: false`. Text and image output for model-facing calls is unchanged.
 
 ### `drawio_check`
 
