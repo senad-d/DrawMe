@@ -6,7 +6,7 @@ DrawMe is a TypeScript extension for people who want to turn plain-language desc
 
 ## Commands
 
-Run from the repository root:
+Run from the repository root. See the [project model](.mission/project.yaml) for check commands and the paths they cover.
 
 | Task | Command |
 | --- | --- |
@@ -17,8 +17,9 @@ Run from the repository root:
 
 ## Layout
 
-- `.changeset/` — release notes for pending changes.
 - `.github/` — CI, publishing, and contribution templates.
+- [`.githooks/`](.githooks/) — pre-commit lint and PNG smoke tests.
+- [`.mission/`](.mission/) — project model for the stack, ownership, and checks.
 - `assets/` — bundled authoring references and vendored shape data.
 - `diagrams/` — additional editable diagrams and rendered companions.
 - `docs/` — extension reference and architecture diagram.
@@ -39,6 +40,7 @@ Run from the repository root:
 
 - [README](README.md) — installation, compatibility, and everyday use.
 - [Contributing](CONTRIBUTING.md) — change conventions and the required validation gate.
+- [Project model](.mission/project.yaml) — stack versions, area ownership, and check coverage.
 - [Testing](docs/testing.md) — choose a check by the area it covers.
 - [Extension reference](docs/reference.md) — command options, defaults, and output contracts.
 - [Architecture overview](README.md#architecture) — see how authoring, validation, and rendering fit together.
