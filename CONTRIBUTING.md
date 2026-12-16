@@ -17,6 +17,14 @@ npm run validate          # golden check + lint + tests + package contents check
 pi --no-extensions -e .   # load this checkout in Pi
 ```
 
+To enable the [pre-commit hook](.githooks/pre-commit) in a fresh clone, run this from the repository root:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+The hook runs lint and the PNG unit tests before each commit. It does not replace the full validation gate.
+
 ## The validation gate
 
 `npm run validate` must pass before a change is merged. It runs, in order:

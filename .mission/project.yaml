@@ -1,0 +1,74 @@
+version: 1
+purpose: DrawMe turns plain-language descriptions into editable draw.io diagrams that users can validate and export.
+stack:
+  - TypeScript 6.0.3 (ES modules)
+  - Node.js >=22.19.0 (CI uses 24.x)
+  - Pi 1.8.0 (locked development version)
+  - TypeBox 1.4.7
+  - Vitest 5.1.2
+  - ESLint 10.16.0
+commands:
+  install: npm ci --ignore-scripts
+  start: npm run dev
+  test_one: npx vitest run tests/png.test.ts
+  lint: npm run lint
+ports: {}
+areas:
+  - id: extension
+    paths: [src/, assets/]
+    agent: backend
+  - id: tooling
+    paths: [.github/workflows/, .github/dependabot.yml, .githooks/, scripts/, package.json, package-lock.json, .gitignore, .golden.sha256, eslint.config.js, tsconfig.json, vitest.config.ts, sonar-project.properties]
+    agent: devops
+  - id: documentation
+    paths: [AGENTS.md, CLAUDE.md, .mission/, README.md, CONTRIBUTING.md, CHANGELOG.md, SECURITY.md, CODE_OF_CONDUCT.md, LICENSE, docs/, diagrams/, example/, img/, .github/ISSUE_TEMPLATE/, .github/PULL_REQUEST_TEMPLATE.md]
+    agent: writer
+  - id: tests
+    paths: [tests/]
+    agent: backend
+checks:
+  - name: Validation gate
+    command: npm run validate
+    covers: [src/, tests/, scripts/, assets/, .golden.sha256, eslint.config.js, tsconfig.json, vitest.config.ts, package.json, README.md, LICENSE, SECURITY.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md, CHANGELOG.md, docs/, example/]
+  - name: Bundled asset integrity
+    command: npm run check:golden
+    covers: [assets/, .golden.sha256, scripts/check-golden.mjs]
+  - name: Lint
+    command: npm run lint
+    covers: [src/, tests/, scripts/, eslint.config.js, tsconfig.json, vitest.config.ts, package.json, README.md, SECURITY.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md, CHANGELOG.md]
+  - name: Type checking
+    command: npm run typecheck
+    covers: [src/, tests/, tsconfig.json]
+  - name: ESLint
+    command: npm run lint:eslint
+    covers: [src/, tests/, scripts/, eslint.config.js, vitest.config.ts]
+  - name: Formatting
+    command: npm run format:check
+    covers: [src/, tests/, scripts/, package.json, tsconfig.json, eslint.config.js, vitest.config.ts, README.md, SECURITY.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md, CHANGELOG.md]
+  - name: Full test suite
+    command: npm test
+    covers: [src/, tests/, assets/, docs/, example/, vitest.config.ts]
+  - name: PNG unit tests
+    command: npx vitest run tests/png.test.ts
+    covers: [src/png.ts, tests/png.test.ts]
+  - name: Registered authoring contracts
+    command: 'npx vitest run tests/documented-contracts.test.ts tests/integration.test.ts -t "registered authoring contracts|gated multi-pass, fully autonomous workflow"'
+    covers: [tests/documented-contracts.test.ts, tests/integration.test.ts, tests/fixtures.ts, tests/portable-cli.ts, src/, assets/, docs/, example/, README.md, package.json, vitest.config.ts]
+  - name: Registered journeys and examples
+    command: npx vitest run tests/registered-behavior.test.ts tests/registered-exports.test.ts tests/registered-motion-legacy.test.ts tests/examples.test.ts
+    covers: [tests/registered-behavior.test.ts, tests/registered-exports.test.ts, tests/registered-motion-legacy.test.ts, tests/examples.test.ts, tests/registered-fixture.ts, tests/registered-board.ts, tests/motion-artifacts.ts, tests/fixtures.ts, tests/portable-cli.ts, src/, assets/, docs/reference.md, example/, vitest.config.ts]
+  - name: Native renderer tests
+    command: npx vitest run tests/integration-native.test.ts tests/native-artifacts.test.ts
+    covers: [tests/integration-native.test.ts, tests/native-artifacts.test.ts, tests/fixtures.ts, src/, assets/, vitest.config.ts]
+  - name: Coverage
+    command: npm run coverage
+    covers: [src/, tests/, vitest.config.ts]
+  - name: Package inventory
+    command: npm run pack:dry-run
+    covers: [package.json, README.md, LICENSE, SECURITY.md, CHANGELOG.md, tsconfig.json, src/, assets/, docs/, example/]
+  - name: Package contents
+    command: npm run check:pack
+    covers: [package.json, README.md, LICENSE, SECURITY.md, CHANGELOG.md, tsconfig.json, src/, assets/, docs/, example/, scripts/check-package-contents.mjs]
+  - name: Pre-commit hook
+    command: ./.githooks/pre-commit
+    covers: [.githooks/pre-commit, src/, tests/, scripts/, eslint.config.js, tsconfig.json, vitest.config.ts, package.json, README.md, SECURITY.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md, CHANGELOG.md]
